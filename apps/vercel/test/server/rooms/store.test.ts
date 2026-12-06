@@ -39,7 +39,7 @@ const room = async (limits?: { most: number; prunedTo: number }) => {
       await fencedWrite(connection.redis, fence, LEASE, batchesOf(ops)[0]);
       throw new Error('cut short');
     }
-    if (!(await fencedWrite(connection.redis, fence, LEASE, ops))) throw new Error('fenced');
+    return fencedWrite(connection.redis, fence, LEASE, ops);
   };
   const open = () => RedisRoomStore.load(binaryOf(connection.redis), keys, persist, limits);
   /** Makes the next write stop after its first batch. */
@@ -202,18 +202,17 @@ describe('a room store in Redis', () => {
     const { open, store, leaseKey } = await room();
     await connection.redis.set(leaseKey, 'someone-else');
     store.put(contextOf('lost'), null);
-    store.flush();
-    await store.settle();
+    expect(await store.flush().dropped).toBe(true);
     await connection.redis.set(leaseKey, LEASE);
     store.put(contextOf('kept'), null);
     store.flush();
     await store.settle();
 
     const after = await open();
-    expect(error).toHaveBeenCalledWith('Could not keep the room’s objects:', expect.any(Error));
+    expect(error).not.toHaveBeenCalled();
     expect(after.get('lost')).toBeNull();
     expect(after.get('kept')).not.toBeNull();
-    expect(store.flush()).toBe(0);
+    expect(store.flush().count).toBe(0);
   });
 });
 

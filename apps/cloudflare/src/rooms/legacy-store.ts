@@ -1,3 +1,5 @@
+import type { FlushResult } from '../core/rooms/host';
+
 import type { ObjectContext } from '../../contracts/protocol';
 import { decodeData, encodeData } from '../core/rooms/codec';
 import { ObjectIndex } from '../core/rooms/object-index';
@@ -73,8 +75,9 @@ export class LegacyRoomStore extends ObjectIndex {
    * written, and sets their index back to match SQLite. Without dropping them, every later flush stops
    * at the same place and nothing is kept.
    */
-  flush(): number {
+  flush(): FlushResult {
     let rows = 0;
+    let dropped = false;
     try {
       rows = this.storage.transactionSync(() => {
         let written = 0;
@@ -86,6 +89,7 @@ export class LegacyRoomStore extends ObjectIndex {
         try {
           rows += this.storage.transactionSync(() => this.writePending(identifier, write));
         } catch (err) {
+          dropped = true;
           console.error('Could not keep an object:', identifier, err);
           const [row] = this.indexRows(identifier);
           const marked =
@@ -96,7 +100,7 @@ export class LegacyRoomStore extends ObjectIndex {
     }
     this.pending.clear();
     this.pruneTombstones();
-    return rows;
+    return { count: rows, dropped };
   }
 
   /** Returns how many rows it wrote. */

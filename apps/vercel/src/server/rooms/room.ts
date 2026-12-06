@@ -146,7 +146,9 @@ export class VercelRoom implements RoomHost<Conn> {
       await sleep(LEASE_POLL_MS);
     }
     const write = async (ops: Op[]) => {
-      if (!(await fencedWrite(deps.redis, keys, lease, ops))) room.stepDown();
+      const written = await fencedWrite(deps.redis, keys, lease, ops);
+      if (!written) room.stepDown();
+      return written;
     };
     const [roles, watching, objects] = await Promise.all([
       deps.redis.hGetAll(keys.roles),

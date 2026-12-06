@@ -96,14 +96,14 @@ describe('the room store', () => {
     const result = await withStore('store-one-page', (open, sql) => {
       const store = open();
       for (let i = 0; i < 20; i++) store.put(contextOf(`piece-${i}`, 1, 0.5), null);
-      const put = store.flush();
+      const put = store.flush().count;
       store.put(contextOf('piece-7', 2, 0.5, { value: 'moved' }), null);
-      const changed = store.flush();
+      const changed = store.flush().count;
       const reopened = open();
       return {
         put,
         changed,
-        nothing: store.flush(),
+        nothing: store.flush().count,
         pages: count(sql, 'pages'),
         read: [reopened.get('piece-7')?.syncData, reopened.get('piece-3')?.syncData],
       };
@@ -205,7 +205,7 @@ describe('the room store', () => {
       const first = blobs();
       const read = open().get('note')?.syncData.value;
       store.put(contextOf('note', 2, 0.5, { value: 'm'.repeat(600) }), null);
-      const changed = store.flush();
+      const changed = store.flush().count;
       const second = blobs();
       store.put(contextOf('note', 3, 0.5, { value: 'x'.repeat(CHUNK_BYTES + 10) }), null);
       store.flush();
@@ -337,11 +337,11 @@ describe('the room store', () => {
       failPagesWith(store, (identifier) => identifier === 'bad');
       store.put(contextOf('good', 1, 0.5), null);
       store.put(contextOf('bad', 1, 0.5), null);
-      store.flush();
-      return [open().identifiers(), store.entryOf('bad')];
+      const { dropped } = store.flush();
+      return [open().identifiers(), store.entryOf('bad'), dropped];
     });
 
-    expect(kept).toEqual([['good'], null]);
+    expect(kept).toEqual([['good'], null, true]);
     expect(error).toHaveBeenCalledWith('Could not keep an object:', 'bad', expect.any(Error));
   });
 

@@ -37,6 +37,16 @@ const keysOf = (value: object) => Object.keys(value).sort();
 /** How many objects the room holds. */
 const heldIn = (roomKey: string) => harness.inside(roomKey, ({ host }) => host.store().size);
 
+it('reports the room’s storage status without interrupting the version 7 welcome and catalog', async () => {
+  const roomKey = await createRoom();
+  const { client, welcome } = await join(roomKey, 'writer');
+  expect(welcome.storage).toEqual({ state: 'saved', savedAt: null });
+  client.emit([{ eventName: SyncEvent.UPDATE, data: contextOf('piece', 1, 0.5) }]);
+  expect(await client.next('storage')).toEqual(messages.server.storagePending);
+  expect(await client.next('storage')).toEqual({ type: 'storage', state: 'saved', savedAt: expect.any(Number) });
+  client.close();
+});
+
 describe('POST /v1/rooms', () => {
   it('opens a room and lists it in the lobby', async () => {
     const res = await postRoom({ name: 'ロビー' });
@@ -178,6 +188,7 @@ describe('joining a room', () => {
       assetToken: expect.any(String),
       assetTokenExpiresAt: expect.any(Number),
       ...(harness.assetUpload ? { assetUpload: harness.assetUpload } : {}),
+      storage: messages.server.welcome.storage,
     });
     expect(keysOf(welcome)).toEqual(
       keysOf(harness.assetUpload ? messages.server.welcomeWithUpload : messages.server.welcome)

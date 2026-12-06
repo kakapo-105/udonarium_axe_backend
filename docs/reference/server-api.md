@@ -2,7 +2,7 @@
 
 部屋のサーバー（Cloudflare版とVercel版）が受けるHTTPのAPIです。
 どちらの部屋のサーバーも、同じ経路に同じ形で答えます。
-部屋に入ったあとのWebSocketでのやりとりは、開発者向けの[部屋のプロトコル](https://github.com/Xelltis/udonarium_axe_backend/blob/main/development/protocol.md)にあります。
+部屋に入ったあとのWebSocketでのやりとりは、開発者向けの[部屋のプロトコル](https://github.com/Xelltis/udonarium_axe_backend/blob/main/development/protocol.md)にあります。卓の保存状況は、部屋のサーバーが`storage`で知らせます。
 
 ## エンドポイントの一覧
 

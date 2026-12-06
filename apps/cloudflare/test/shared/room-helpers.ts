@@ -58,13 +58,15 @@ const WAIT_MS = 30_000;
 export class Client {
   /** The frames that have arrived and have not been read yet. */
   private readonly inbox: { raw: ArrayBuffer | string; message: ServerMessage | string }[] = [];
+  private readonly storageInbox: typeof this.inbox = [];
   private wake: (() => void) | null = null;
   readonly closed: Promise<{ code: number; reason: string }>;
 
   constructor(readonly socket: TestSocket) {
     socket.onMessage((raw) => {
       const message = typeof raw === 'string' ? raw : (decodeFrame(raw) as ServerMessage);
-      this.inbox.push({ raw, message });
+      const inbox = typeof message !== 'string' && message.type === 'storage' ? this.storageInbox : this.inbox;
+      inbox.push({ raw, message });
       this.wake?.();
     });
     this.closed = new Promise((resolve) => {
@@ -72,22 +74,23 @@ export class Client {
     });
   }
 
-  /** The next thing to arrive. Throws when nothing arrives. */
-  async nextRaw(): Promise<{ raw: ArrayBuffer | string; message: ServerMessage | string }> {
+  /** The next frame, ignoring storage notices unless explicitly requested. */
+  async nextRaw(storage = false): Promise<{ raw: ArrayBuffer | string; message: ServerMessage | string }> {
+    const inbox = storage ? this.storageInbox : this.inbox;
     const deadline = Date.now() + WAIT_MS;
-    while (this.inbox.length === 0) {
+    while (inbox.length === 0) {
       if (Date.now() > deadline) throw new Error('nothing arrived');
       await new Promise<void>((resolve) => {
         this.wake = resolve;
         setTimeout(resolve, 50);
       });
     }
-    return this.inbox.shift() as { raw: ArrayBuffer | string; message: ServerMessage | string };
+    return inbox.shift() as { raw: ArrayBuffer | string; message: ServerMessage | string };
   }
 
   /** The next message to arrive. Throws when it is of another type. */
   async next<T extends ServerMessage['type']>(type: T): Promise<Extract<ServerMessage, { type: T }>> {
-    const { message } = await this.nextRaw();
+    const { message } = await this.nextRaw(type === 'storage');
     if (typeof message === 'string' || message.type !== type) {
       throw new Error(`expected ${type} but got ${JSON.stringify(message)}`);
     }

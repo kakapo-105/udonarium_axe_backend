@@ -239,6 +239,17 @@ export interface WelcomeMessage {
    * A client ignores fields it does not know.
    */
   assetUpload?: AssetUploadPolicy;
+  storage?: RoomStorageStatus;
+}
+
+export interface RoomStorageStatus {
+  state: 'pending' | 'saved' | 'failed';
+  /** The last completed successful flush (Unix milliseconds), if known. */
+  savedAt: number | null;
+}
+
+export interface StorageMessage extends RoomStorageStatus {
+  type: 'storage';
 }
 
 /**
@@ -398,6 +409,7 @@ export type ServerMessage =
   | TimeMessage
   | InviteMessage
   | AssetTokenMessage
+  | StorageMessage
   | SeenMessage
   | ErrorMessage;
 

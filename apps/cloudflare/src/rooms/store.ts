@@ -1,6 +1,6 @@
 import type { ObjectContext } from '../../contracts/protocol';
 import { decodeData, encodeData } from '../core/rooms/codec';
-import type { RoomStore as StoreOfRoom } from '../core/rooms/host';
+import type { FlushResult, RoomStore as StoreOfRoom } from '../core/rooms/host';
 import { ObjectIndex } from '../core/rooms/object-index';
 import type { PendingWrite, StoredEntry, TombstoneLimits } from '../core/rooms/object-index';
 import { describe } from '../core/rooms/visibility';
@@ -198,8 +198,9 @@ export class RoomStore extends ObjectIndex {
    * Something is pending only once the index or the tombstones have been read, so what is written has
    * been read by then too.
    */
-  flush(): number {
+  flush(): FlushResult {
     let rows = 0;
+    let dropped = false;
     const writes = [...this.pending];
     if (writes.length > 0) {
       try {
@@ -210,6 +211,7 @@ export class RoomStore extends ObjectIndex {
             rows += this.commit([write]);
           } catch (err) {
             const [identifier] = write;
+            dropped = true;
             console.error('Could not keep an object:', identifier, err);
             const placed = this.placed.get(identifier);
             this.resync(identifier, placed ? entryOf(placed.record) : null, this.markOf.has(identifier));
@@ -219,7 +221,7 @@ export class RoomStore extends ObjectIndex {
     }
     this.pending.clear();
     this.pruneTombstones();
-    return rows;
+    return { count: rows, dropped };
   }
 
   /** Works out the changes, writes them in one transaction, and only then takes them as written. */

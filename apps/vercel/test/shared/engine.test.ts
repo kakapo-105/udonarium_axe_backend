@@ -173,6 +173,67 @@ describe('a login renewed while connected', () => {
 });
 
 describe('writing', () => {
+  it('tells every seat when a batch starts, fails or is saved, and includes the current state in welcome', () => {
+    vi.useFakeTimers();
+    const host = new FakeHost();
+    const alice = host.join('alice');
+    expect(alice.of('welcome')[0]?.storage).toEqual({ state: 'saved', savedAt: null });
+
+    host.emit(alice, [update(contextOf('piece'))]);
+    const bob = host.join('bob');
+    expect(bob.of('welcome')[0]?.storage).toEqual({ state: 'pending', savedAt: null });
+    host.emit(alice, [update(contextOf('piece', 2))]);
+    vi.advanceTimersByTime(FLUSH_DELAY_MS);
+    const savedAt = Date.now();
+    expect(alice.of('storage')).toEqual([
+      { type: 'storage', state: 'pending', savedAt: null },
+      { type: 'storage', state: 'saved', savedAt },
+    ]);
+
+    host.emit(alice, [update(contextOf('piece', 3))]);
+    const flush = host.objects.flush.bind(host.objects);
+    vi.spyOn(host.objects, 'flush').mockImplementationOnce(() => {
+      host.objects.goBack('piece');
+      return { ...flush(), dropped: true };
+    });
+    host.engine.flushNow();
+    host.engine.flushNow();
+    expect(bob.of('storage').at(-1)).toEqual({ type: 'storage', state: 'failed', savedAt });
+    expect(host.join('carol').of('welcome')[0]?.storage).toEqual({ state: 'failed', savedAt });
+
+    host.emit(alice, [update(contextOf('piece', 4))]);
+    vi.advanceTimersByTime(FLUSH_DELAY_MS);
+    expect(bob.of('storage').map(({ state }) => state)).toEqual(['saved', 'pending', 'failed', 'pending', 'saved']);
+    expect(bob.of('storage').at(-1)?.savedAt).toBe(Date.now());
+  });
+
+  it('keeps asynchronous writes pending until both the writes and the next batch are done', async () => {
+    vi.useFakeTimers();
+    const host = new FakeHost();
+    const alice = host.join('alice');
+    const flush = host.objects.flush.bind(host.objects);
+    const first = Promise.withResolvers<boolean>();
+    const second = Promise.withResolvers<boolean>();
+    vi.spyOn(host.objects, 'flush')
+      .mockImplementationOnce(() => ({ ...flush(), dropped: first.promise }))
+      .mockImplementationOnce(() => ({ ...flush(), dropped: second.promise }));
+    host.emit(alice, [update(contextOf('piece'))]);
+    host.engine.flushNow();
+    host.emit(alice, [update(contextOf('piece', 2))]);
+    host.engine.flushNow();
+
+    first.resolve(false);
+    await host.deferred.at(-2);
+    expect(alice.of('storage').map(({ state }) => state)).toEqual(['pending']);
+
+    host.emit(alice, [update(contextOf('piece', 3))]);
+    second.resolve(false);
+    await host.deferred.at(-1);
+    expect(alice.of('storage').map(({ state }) => state)).toEqual(['pending']);
+
+    host.engine.flushNow();
+    expect(alice.of('storage').at(-1)).toEqual({ type: 'storage', state: 'saved', savedAt: Date.now() });
+  });
   it('writes what waits after a short while, and at once when asked', () => {
     vi.useFakeTimers();
     const host = new FakeHost();

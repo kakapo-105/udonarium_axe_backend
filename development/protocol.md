@@ -120,7 +120,7 @@ Cloudflare版の見回りは、席が3時間を過ぎて1秒たったときに�
 
 | `type`        | 中身                                                                                                                                                                                | 送るとき                                              |
 | ------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------- |
-| `welcome`     | `protocolVersion`、`peerId`、`authorityPeerId`、`role`、`members`、`serverTime`、`assetToken`、`assetTokenExpiresAt`、`assetUpload`（省略できる）、`keptRole`（ログインした人だけ） | `hello`が通ったとき                                   |
+| `welcome`     | `protocolVersion`、`peerId`、`authorityPeerId`、`role`、`members`、`serverTime`、`assetToken`、`assetTokenExpiresAt`、`assetUpload`（省略できる）、`keptRole`（ログインした人だけ）、`storage`（省略できる） | `hello`が通ったとき                                   |
 | `join`        | `member`（`peerId`、`userId`、`role`）                                                                                                                                              | 誰かが入ったとき                                      |
 | `leave`       | `peerId`                                                                                                                                                                            | 誰かが抜けたとき                                      |
 | `data`        | `from`（送り主のピアID）、`events`                                                                                                                                                  | イベントを届けるとき                                  |
@@ -128,8 +128,11 @@ Cloudflare版の見回りは、席が3時間を過ぎて1秒たったときに�
 | `invite`      | `role`、`invite`、`expiresAt`。GMでないときと、部屋のサーバーにログインが置かれていないときは`invite`と`expiresAt`が`null`                                                          | `invite`を受けたとき                                  |
 | `asset-token` | `assetToken`、`expiresAt`（Unixミリ秒）、`role`（その席のいまの役割）、`keptRole`（ログインした人だけ）                                                                             | `asset-token`を受けたときと、自分の役割が変わったとき |
 | `seen`        | `serverTime`（Unixミリ秒）、`members`（それぞれの`peerId`と、最後に届いた時刻の`heardAt`）                                                                                          | `seen`を受けたとき                                    |
+| `storage`     | `state`、`savedAt`                                                                                                                                                                 | 卓の保存状況が変わったとき                            |
 | `error`       | `code`、`protocolVersion`                                                                                                                                                           | 接続を閉じる前                                        |
 
+- `storage`は卓の変更を保存するときに部屋の全員に届きます。書き込み待ちは`pending`、書き込みが済むと`saved`、書き込めずに捨てた変更があれば`failed`です。状態が変わったときだけ届きます。
+- `savedAt`は最後にすべての書き込みが済んだ時刻（Unixミリ秒）です。いまの受け持ちがまだ保存を確かめていなければ`null`です。`welcome.storage`には`type`を除いた現在の状態が入ります。プロトコルは7のままで、以前のAxeは知らないメッセージと項目を読み飛ばします。
 - `welcome`の`role`は、サーバーが決めた自分の役割（`gm`・`pl`・`guest`）です。自分の`PeerCursor`の`role`はこれにします。
 - `welcome`の`members`には、つないだ本人とサーバーは入りません。
 - サーバー自身のピアIDは`welcome`の`authorityPeerId`（`@authority`）で知らせます。ピアIDの形から推し量らないでください。
@@ -428,5 +431,5 @@ npmには出していません。
 | `fixtures/http.json`       | HTTPの要求と返事の例。サーバーのテストが、実際の返事と形を比べる   |
 | `fixtures/limits.json`     | 両側で揃える上限と期間                                             |
 
-封筒の形を変えたときは、`PROTOCOL_VERSION`を上げます。省略できる欄を足すときも上げます。
+封筒の形を変えたときは、原則として`PROTOCOL_VERSION`を上げます。`storage`のように、従来のAxeが新しい通知と省略できる欄の両方を読み飛ばして従来どおり動くと確かめた場合は、同じ版で送れます。
 版の違うAxeは`protocol-mismatch`で断られ、読み込み直すよう案内されます。

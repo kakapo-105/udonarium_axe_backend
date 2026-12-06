@@ -6,7 +6,15 @@ import { ACCESS_TOKEN_SECONDS, signToken } from '../../src/core/auth/tokens.js';
 import { BanList } from '../../src/core/moderation/bans.js';
 import { decodeFrame } from '../../src/core/rooms/codec.js';
 import { RoomEngine } from '../../src/core/rooms/engine.js';
-import type { RoleBook, RoomEvent, RoomFacts, RoomHost, RoomStore, Seat } from '../../src/core/rooms/host.js';
+import type {
+  FlushResult,
+  RoleBook,
+  RoomEvent,
+  RoomFacts,
+  RoomHost,
+  RoomStore,
+  Seat,
+} from '../../src/core/rooms/host.js';
 import { ObjectIndex } from '../../src/core/rooms/object-index.js';
 import type { StoredEntry } from '../../src/core/rooms/object-index.js';
 import { describe } from '../../src/core/rooms/visibility.js';
@@ -34,7 +42,7 @@ export class MemoryStore extends ObjectIndex implements RoomStore {
     return this.rows.get(identifier)?.data;
   }
 
-  flush(): number {
+  flush(): FlushResult {
     const count = this.pending.size;
     for (const [identifier, write] of this.pending) {
       if (write.context === null) this.rows.delete(identifier);
@@ -43,7 +51,7 @@ export class MemoryStore extends ObjectIndex implements RoomStore {
       if (write.tombstone === false) this.marks.delete(identifier);
     }
     this.pending.clear();
-    return count;
+    return { count, dropped: false };
   }
 
   /** Acts as if the write failed, and sets the index back to what is stored. */

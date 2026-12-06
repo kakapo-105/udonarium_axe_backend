@@ -2,7 +2,7 @@ import { decode, encode } from '@msgpack/msgpack';
 
 import type { ObjectContext } from '../../../contracts/protocol.js';
 import { decodeData, encodeData } from '../../core/rooms/codec.js';
-import type { RoomStore } from '../../core/rooms/host.js';
+import type { FlushResult, RoomStore } from '../../core/rooms/host.js';
 import { ObjectIndex } from '../../core/rooms/object-index.js';
 import type { StoredEntry, TombstoneLimits } from '../../core/rooms/object-index.js';
 import { describe } from '../../core/rooms/visibility.js';
@@ -124,7 +124,7 @@ export class RedisRoomStore extends ObjectIndex implements RoomStore {
     private readonly keys: StoreKeys,
     private readonly rows: Map<string, Row>,
     private readonly deletedAt: Map<string, number>,
-    private readonly persist: (ops: Op[]) => Promise<void>,
+    private readonly persist: (ops: Op[]) => Promise<boolean>,
     private readonly strays: Op[],
     tombstoneLimits?: TombstoneLimits
   ) {
@@ -138,7 +138,7 @@ export class RedisRoomStore extends ObjectIndex implements RoomStore {
   static async load(
     redis: BinaryRedis,
     keys: StoreKeys,
-    persist: (ops: Op[]) => Promise<void>,
+    persist: (ops: Op[]) => Promise<boolean>,
     tombstoneLimits?: TombstoneLimits
   ): Promise<RedisRoomStore> {
     const [objects, tombstones] = await Promise.all([
@@ -188,7 +188,7 @@ export class RedisRoomStore extends ObjectIndex implements RoomStore {
    * Writes go one at a time, in order. What cannot be written is logged and passed over (when the
    * room's owner changes, the next owner reads everything again).
    */
-  flush(): number {
+  flush(): FlushResult {
     const ops: Op[] = this.strays.splice(0);
     for (const [identifier, write] of this.pending) {
       if (write.context === null) {
@@ -202,10 +202,14 @@ export class RedisRoomStore extends ObjectIndex implements RoomStore {
     }
     this.pending.clear();
     ops.push(...this.pruneOps());
-    this.writing = this.writing
-      .then(() => this.persist(ops))
-      .catch((err: unknown) => console.error('Could not keep the room’s objects:', err));
-    return ops.length;
+    const dropped = this.writing
+      .then(async () => !(await this.persist(ops)))
+      .catch((err: unknown) => {
+        console.error('Could not keep the room’s objects:', err);
+        return true;
+      });
+    this.writing = dropped.then(() => undefined);
+    return { count: ops.length, dropped };
   }
 
   /** Waits until the writes under way are done. */

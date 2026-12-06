@@ -32,9 +32,9 @@ describe('the store of a room made before pages', () => {
   it('writes two rows to put an object there, and one to change it', async () => {
     const rows = await withStore('legacy-rows', (store) => {
       store.put(contextOf('piece', 1, 0.5), null);
-      const put = store.flush();
+      const put = store.flush().count;
       store.put(contextOf('piece', 2, 0.5), null);
-      return [put, store.flush()];
+      return [put, store.flush().count];
     });
 
     // The row, and the row of its primary key's index; then the row alone, changed in place.
@@ -69,13 +69,14 @@ describe('the store of a room made before pages', () => {
       });
       store.put(contextOf('good', 1, 0.5), null);
       store.put(contextOf('bad', 1, 0.5), null);
-      store.flush();
-      return storage.sql
+      const { dropped } = store.flush();
+      const identifiers = storage.sql
         .exec<{ identifier: string }>('SELECT identifier FROM objects')
         .toArray()
         .map((row) => row.identifier);
+      return { identifiers, dropped };
     });
-    expect(kept).toEqual(['good']);
+    expect(kept).toEqual({ identifiers: ['good'], dropped: true });
     expect(error).toHaveBeenCalled();
   });
 

@@ -78,8 +78,14 @@ export interface RoleBook {
 }
 
 /** The store for the room's objects. flush returns how many it wrote (used for the log). */
+export interface FlushResult {
+  count: number;
+  /** Whether writes were dropped, known once the storage backend finishes. */
+  dropped: boolean | Promise<boolean>;
+}
+
 export interface RoomStore extends ObjectIndex {
-  flush(): number;
+  flush(): FlushResult;
 }
 
 /**

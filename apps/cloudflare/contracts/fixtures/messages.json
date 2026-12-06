@@ -167,8 +167,12 @@
     }
   ],
   "server": {
+    "storagePending": { "type": "storage", "state": "pending", "savedAt": null },
+    "storageSaved": { "type": "storage", "state": "saved", "savedAt": 1700000000000 },
+    "storageFailed": { "type": "storage", "state": "failed", "savedAt": 1700000000000 },
     "welcome": {
       "type": "welcome",
+      "storage": { "state": "saved", "savedAt": null },
       "protocolVersion": 7,
       "peerId": "v35gKhXyZq9W8e7r6-",
       "authorityPeerId": "@authority",
@@ -187,6 +191,7 @@
     },
     "welcomeWithUpload": {
       "type": "welcome",
+      "storage": { "state": "saved", "savedAt": null },
       "protocolVersion": 7,
       "peerId": "v35gKhXyZq9W8e7r6-",
       "authorityPeerId": "@authority",

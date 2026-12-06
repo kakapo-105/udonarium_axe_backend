@@ -33,6 +33,7 @@ import type {
   RoleRejectReason,
   RollRejectReason,
   ServerMessage,
+  RoomStorageStatus,
 } from '../../../contracts/protocol.js';
 import { ASSET_TOKEN_SECONDS, INVITE_SECONDS, readToken, signToken } from '../auth/tokens.js';
 import {
@@ -174,6 +175,8 @@ export class RoomEngine<C extends object> {
   private readonly waiting = new WeakMap<C, (ArrayBuffer | Uint8Array)[]>();
   /** How many dice are waiting to be rolled. */
   private pendingRolls = 0;
+  private storage: RoomStorageStatus = { state: 'saved', savedAt: null };
+  private flushing = 0;
   /**
    * For each user id, what a catalog had taken back while it waited for its parent. Even the one who
    * wrote it no longer has it, so it is handed over once the parent comes and it can be seen. A
@@ -721,6 +724,7 @@ export class RoomEngine<C extends object> {
       serverTime: Date.now(),
       ...this.assetTokenFor(seat, 'assetTokenExpiresAt'),
       ...this.uploadPolicy(),
+      storage: this.storage,
     });
     this.post(conn, { type: 'data', from: AUTHORITY_PEER_ID, events: this.catalogEvents(seat) });
     // While someone is in, the room is checked on rather than deleted.
@@ -758,7 +762,7 @@ export class RoomEngine<C extends object> {
   /** Has those who hold the deleted cursors delete them. exclude (someone who has just come in) holds none. */
   private dropCursors(identifiers: string[], exclude?: C): void {
     if (identifiers.length === 0) return;
-    this.scheduleFlush();
+    this.scheduleFlush(exclude);
     const events = identifiers.map((identifier) =>
       fromAuthority(SyncEvent.DELETE, { aliasName: PEER_CURSOR_ALIAS, identifier })
     );
@@ -1780,8 +1784,21 @@ export class RoomEngine<C extends object> {
 
   // ---- Store ----
 
-  private scheduleFlush(): void {
+  private scheduleFlush(exclude?: C): void {
+    this.setStorage('pending', this.storage.savedAt, exclude);
     this.flushTimer ??= setTimeout(() => this.flushNow(), FLUSH_DELAY_MS);
+  }
+
+  private setStorage(state: RoomStorageStatus['state'], savedAt: number | null, exclude?: C): void {
+    if (state === this.storage.state) return;
+    this.storage = { state, savedAt };
+    this.broadcast(exclude, { type: 'storage', ...this.storage });
+  }
+
+  private finishFlush(dropped: boolean): void {
+    this.flushing--;
+    if (dropped) this.setStorage('failed', this.storage.savedAt);
+    else if (!this.flushing && !this.store.hasPending) this.setStorage('saved', Date.now());
   }
 
   /**
@@ -1793,7 +1810,14 @@ export class RoomEngine<C extends object> {
     this.stopFlushing();
     const now = Date.now();
     if (this.flushTally.count === 0) this.flushTally.since = now;
-    this.flushTally.count += this.store.flush();
+    const pending = this.store.hasPending;
+    const { count, dropped } = this.store.flush();
+    this.flushTally.count += count;
+    if (pending) {
+      this.flushing++;
+      if (typeof dropped === 'boolean') this.finishFlush(dropped);
+      else this.host.defer(dropped.then((failed) => this.finishFlush(failed)));
+    }
     if (now - this.flushTally.since >= FLUSH_TALLY_MS || this.seats().length === 0) {
       this.host.record('flush', '', this.flushTally.count);
       this.flushTally = { count: 0, since: now };
