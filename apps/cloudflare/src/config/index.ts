@@ -17,6 +17,9 @@ export interface AppConfig {
   allowedOrigins: string[];
   /** The seconds from the last person leaving a room until the room is deleted. */
   roomRetentionSeconds: number;
+  backupIntervalMs: number;
+  backupAutoKeep: number;
+  backupManualKeep: number;
   login: LoginConfig | null;
   /** Who may open the operator's dashboard. Null when there is no dashboard. */
   admin: AdminConfig | null;
@@ -42,6 +45,9 @@ export const parseConfig = (env: unknown): AppConfig => {
       .map((origin) => origin.trim())
       .filter((origin) => origin.length > 0),
     roomRetentionSeconds: parsed.ROOM_RETENTION_HOURS * HOUR_SECONDS,
+    backupIntervalMs: parsed.BACKUP_INTERVAL_MINUTES * 60_000,
+    backupAutoKeep: parsed.BACKUP_AUTO_KEEP,
+    backupManualKeep: parsed.BACKUP_MANUAL_KEEP,
     // envSchema has already checked that all three are there.
     login: loginOf(parsed),
     admin: adminOf(parsed),

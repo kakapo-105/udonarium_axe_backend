@@ -1,5 +1,7 @@
 import { ASSET_ID, ROOMS_PREFIX, roomAssetPrefix, roomKeyOf } from '../core/assets/keys';
 
+import { BACKUPS_PREFIX, backupPrefix } from '../rooms/backups';
+
 /** How many objects one sweep looks at. It is the limit of what R2's list and delete handle at once. */
 const SWEEP_PAGE_SIZE = 1000;
 
@@ -19,11 +21,16 @@ export const randomStart = (): string =>
  * Returns how many it deleted.
  */
 export const deleteRoomAssets = async (bucket: R2Bucket, roomKey: string): Promise<number> => {
+  const assets = await deletePrefix(bucket, roomAssetPrefix(roomKey));
+  return assets + (await deletePrefix(bucket, backupPrefix(roomKey)));
+};
+
+const deletePrefix = async (bucket: R2Bucket, prefix: string): Promise<number> => {
   let deleted = 0;
   let cursor: string | undefined;
   do {
     const page = await bucket.list({
-      prefix: roomAssetPrefix(roomKey),
+      prefix,
       limit: SWEEP_PAGE_SIZE,
       ...(cursor ? { cursor } : {}),
     });
@@ -48,16 +55,18 @@ export const sweepOrphans = async (
   knownRooms: (roomKeys: string[]) => Promise<string[]>,
   start: string
 ): Promise<number> => {
-  const { objects } = await bucket.list({
-    prefix: ROOMS_PREFIX,
-    startAfter: `${ROOMS_PREFIX}${start}`,
-    limit: SWEEP_PAGE_SIZE,
-  });
-  const roomKeys = [...new Set(objects.map((object) => roomKeyOf(object.key) as string))];
+  const [assets, backups] = await Promise.all(
+    [ROOMS_PREFIX, BACKUPS_PREFIX].map((prefix) =>
+      bucket.list({ prefix, startAfter: prefix + start, limit: SWEEP_PAGE_SIZE })
+    )
+  );
+  const objects = [...assets.objects, ...backups.objects];
+  const keyOf = (key: string) => roomKeyOf(key) ?? key.slice(BACKUPS_PREFIX.length).split('/')[0];
+  const roomKeys = [...new Set(objects.map((object) => keyOf(object.key)))];
   const known = new Set(roomKeys.length > 0 ? await knownRooms(roomKeys) : []);
   const now = Date.now();
   const orphans = objects
-    .filter((object) => !known.has(roomKeyOf(object.key) as string))
+    .filter((object) => !known.has(keyOf(object.key)))
     .filter((object) => now - object.uploaded.getTime() > ORPHAN_GRACE_MS)
     .map((object) => object.key);
 
@@ -66,6 +75,8 @@ export const sweepOrphans = async (
   const legacy = unscoped.objects.map((object) => object.key).filter((key) => ASSET_ID.test(key));
 
   const doomed = [...orphans, ...legacy];
-  if (doomed.length > 0) await bucket.delete(doomed);
+  for (let start = 0; start < doomed.length; start += SWEEP_PAGE_SIZE) {
+    await bucket.delete(doomed.slice(start, start + SWEEP_PAGE_SIZE));
+  }
   return doomed.length;
 };

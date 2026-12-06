@@ -1,21 +1,37 @@
 import { DurableObject } from 'cloudflare:workers';
 
 import { PING, PONG } from '../../contracts/protocol';
-import type { PeerRole } from '../../contracts/protocol';
+import type { PeerRole, RoomBackup, RoomBackupsResponse } from '../../contracts/protocol';
+import { listRoom, putAsset } from '../assets/r2';
+import { roomAssetKey } from '../core/assets/keys';
+import { failure } from '../core/http/errors';
 import { deleteRoomAssets } from '../assets/sweep';
 import { parseConfig } from '../config';
 import { hashPassword } from '../core/rooms/password';
 import { RoomEngine } from '../core/rooms/engine';
-import type { RoomInit } from '../core/http/backend';
+import type { BackupError, RoomCreator, RoomInit } from '../core/http/backend';
 import { banCache, seatBarredBy } from '../core/moderation/bans';
 import type { Ban, BanList } from '../core/moderation/bans';
 import type { RoleBook, RoomEvent, RoomFacts, RoomHost, RoomStore, Seat } from '../core/rooms/host';
 import { MODERATION_NAME } from '../moderation/store';
+import { backupKey, installSnapshot, RESTORE_BATCH, RoomBackups, SnapshotTooLarge, tableExists } from './backups';
+import type { RestoreSource } from './backups';
 import { LOBBY_NAME } from './lobby';
 import { migrate, openStore } from './store';
 
 /** How long to wait before deleting a room again when it could not be deleted all the way (milliseconds). */
 export const WIPE_RETRY_MS = 60_000;
+
+const RESTORE_STEP_MS = 1000;
+const RESTORE_RETRY_MS = 60_000;
+const RESTORE_MAX_FAILURES = 6;
+
+interface RestoreRow extends Record<string, SqlStorageValue> {
+  source: string;
+  backup_id: string;
+  installed: number;
+  failures: number;
+}
 
 interface RoomRow extends Record<string, SqlStorageValue> {
   room_key: string;
@@ -40,6 +56,7 @@ interface RoomRow extends Record<string, SqlStorageValue> {
 export class RoomDurableObject extends DurableObject<Env> implements RoomHost<WebSocket> {
   private storeCache: RoomStore | null = null;
   private lobbyQueue: Promise<void> = Promise.resolve();
+  private backupQueue: Promise<unknown> = Promise.resolve();
   /**
    * The room is being deleted. Deleting waits on the room list and R2, so this mark keeps out what
    * comes in meanwhile. Once the room is deleted its row is gone too, so keeping this in memory is
@@ -58,7 +75,7 @@ export class RoomDurableObject extends DurableObject<Env> implements RoomHost<We
   }
 
   /** Makes the room. Called from the Worker's POST /v1/rooms. */
-  async create(init: RoomInit): Promise<void> {
+  async create(init: RoomInit, restore?: RestoreSource): Promise<void> {
     const password = init.password ? hashPassword(init.password) : null;
     const sql = this.ctx.storage.sql;
     this.ctx.storage.transactionSync(() => {
@@ -82,7 +99,15 @@ export class RoomDurableObject extends DurableObject<Env> implements RoomHost<We
         sql.exec('CREATE TABLE ownership (user_id TEXT NOT NULL)');
         sql.exec('INSERT INTO ownership VALUES (?)', init.creatorUserId);
       }
-      migrate(sql);
+      if (restore) {
+        sql.exec(`CREATE TABLE room_restore (
+          source TEXT NOT NULL, backup_id TEXT NOT NULL, installed INTEGER NOT NULL, failures INTEGER NOT NULL
+        )`);
+        sql.exec('INSERT INTO room_restore VALUES (?, ?, 0, 0)', restore.roomKey, restore.id);
+        sql.exec('CREATE TABLE restore_assets (id TEXT PRIMARY KEY, size INTEGER NOT NULL)');
+      } else {
+        migrate(sql);
+      }
       sql.exec(`INSERT INTO seats (user_id, role) VALUES (?, 'gm')`, init.creatorUserId);
       sql.exec(
         `INSERT INTO room
@@ -100,6 +125,11 @@ export class RoomDurableObject extends DurableObject<Env> implements RoomHost<We
     });
     // When nobody comes in, the room goes after the retention period, as when everyone in it has left.
     if (!init.persistent) await this.ctx.storage.setAlarm(Date.now() + this.retentionMs());
+    if (restore) {
+      // The account already registered the reservation with its restoring status.
+      await this.ctx.storage.setAlarm(Date.now() + RESTORE_STEP_MS);
+      return;
+    }
     await this.lobby().register(
       {
         roomKey: init.roomKey,
@@ -119,12 +149,20 @@ export class RoomDurableObject extends DurableObject<Env> implements RoomHost<We
    * room-deleted and then closed, and as when the retention period has passed, the room is taken off
    * the list and everything kept is deleted.
    */
-  async deleteRoom(userId: string | null): Promise<'deleted' | 'not-found' | 'not-game-master'> {
+  async deleteRoom(userId: string | null): Promise<'deleted' | 'not-found' | 'not-game-master' | 'backup-in-use'> {
+    return this.serializeBackups(() => this.deleteRoomNow(userId));
+  }
+
+  private async deleteRoomNow(
+    userId: string | null
+  ): Promise<'deleted' | 'not-found' | 'not-game-master' | 'backup-in-use'> {
     const room = this.roomRow();
     if (!room || this.deleting) return 'not-found';
     const owner = this.owner();
     if (userId !== null && (owner !== null ? owner !== userId : this.roles.roleOf(userId) !== 'gm'))
       return 'not-game-master';
+
+    if (owner !== null && (await this.lobby().pinnedBackups(room.room_key)).length > 0) return 'backup-in-use';
 
     this.record('delete', userId === null ? 'operator' : 'gm', this.engine.seats().length);
     this.engine.closeAll();
@@ -218,6 +256,7 @@ export class RoomDurableObject extends DurableObject<Env> implements RoomHost<We
    * closes. Its hello is checked against the bans as they stand (bans).
    */
   override async fetch(request: Request): Promise<Response> {
+    if (this.restoreRow()) return failure(409, 'room-restoring');
     const { 0: client, 1: server } = new WebSocketPair();
     // The sender's address goes in the socket's tags, which outlast the room sleeping before the hello.
     const address = request.headers.get('CF-Connecting-IP');
@@ -260,6 +299,11 @@ export class RoomDurableObject extends DurableObject<Env> implements RoomHost<We
       return;
     }
     if (deleting !== null) return this.wipe(deleting);
+    const restoring = this.restoreRow();
+    if (restoring) return this.serializeBackups(() => this.resumeRestore());
+    if (this.roomRow() && this.owner() !== null) {
+      return this.serializeBackups(() => this.backupAlarm());
+    }
     // Removes the seats whose token has run out. When the last one was removed, the alarm for the
     // retention period has been set, as when someone leaves.
     const seated = this.engine.seats().length;
@@ -275,10 +319,6 @@ export class RoomDurableObject extends DurableObject<Env> implements RoomHost<We
     if (room && room.emptied_at === null) {
       this.emptied();
       this.lobbyChanged(room.room_key);
-      return;
-    }
-    if (room && this.owner() !== null) {
-      await this.ctx.storage.deleteAlarm();
       return;
     }
     await this.wipe(room?.room_key ?? null);
@@ -439,19 +479,32 @@ export class RoomDurableObject extends DurableObject<Env> implements RoomHost<We
    */
   occupied(nextCheckAt: number): void {
     this.ctx.storage.sql.exec('UPDATE room SET emptied_at = NULL WHERE emptied_at IS NOT NULL');
-    void this.ctx.storage.setAlarm(nextCheckAt);
+    if (this.owner() !== null) {
+      const sql = this.scheduleTable();
+      sql.exec(
+        "INSERT OR IGNORE INTO backup_schedule VALUES ('auto', ?)",
+        Date.now() + parseConfig(this.env).backupIntervalMs
+      );
+    }
+    this.recheckAt(nextCheckAt);
   }
 
   /** The next check moved, as when a token was renewed. */
   recheckAt(at: number): void {
-    void this.ctx.storage.setAlarm(at);
+    const due = this.backupDue('next');
+    void this.ctx.storage.setAlarm(due === null ? at : Math.min(at, due));
   }
 
   /** Everyone has gone. The retention period is counted from here. */
   emptied(): void {
-    this.ctx.storage.sql.exec('UPDATE room SET emptied_at = ?', Date.now());
-    if (this.owner() === null) void this.ctx.storage.setAlarm(Date.now() + this.retentionMs());
-    else void this.ctx.storage.deleteAlarm();
+    const now = Date.now();
+    const wasOccupied =
+      this.ctx.storage.sql.exec('UPDATE room SET emptied_at = ? WHERE emptied_at IS NULL', now).rowsWritten > 0;
+    if (this.owner() === null) void this.ctx.storage.setAlarm(now + this.retentionMs());
+    else if (wasOccupied) {
+      this.scheduleTable().exec("INSERT OR REPLACE INTO backup_schedule VALUES ('auto', ?)", now);
+      this.recheckAt(now);
+    }
   }
 
   /**
@@ -501,6 +554,315 @@ export class RoomDurableObject extends DurableObject<Env> implements RoomHost<We
 
   defer(work: Promise<unknown>): void {
     this.ctx.waitUntil(work);
+  }
+
+  // ---- Backups and restore ----
+
+  private serializeBackups<T>(work: () => Promise<T>): Promise<T> {
+    const running = this.backupQueue.then(work);
+    this.backupQueue = running.catch(() => undefined);
+    return running;
+  }
+
+  hasOwner(): boolean {
+    return this.owner() !== null;
+  }
+
+  isRetiredAsset(id: string): boolean {
+    const sql = this.ctx.storage.sql;
+    return (
+      tableExists(sql, 'retired_assets') &&
+      sql.exec('SELECT 1 FROM retired_assets WHERE id = ?', id).toArray().length > 0
+    );
+  }
+
+  retiredAssets(): string[] {
+    const sql = this.ctx.storage.sql;
+    return tableExists(sql, 'retired_assets')
+      ? sql
+          .exec<{ id: string }>('SELECT id FROM retired_assets')
+          .toArray()
+          .map(({ id }) => id)
+      : [];
+  }
+
+  async storeOwnedAsset(
+    roomKey: string,
+    id: string,
+    body: ReadableStream<Uint8Array>,
+    size: number,
+    type: string,
+    name: string
+  ): Promise<'stored' | 'hash-mismatch'> {
+    return this.serializeBackups(async () => {
+      await this.ensureAssetsCounted(roomKey);
+      const result = await putAsset(this.env.ASSETS, roomKey, id, body, size, type, name);
+      if (result === 'stored') {
+        this.ctx.storage.transactionSync(() => {
+          this.keepAsset(id, size);
+          const sql = this.ctx.storage.sql;
+          if (tableExists(sql, 'retired_assets')) sql.exec('DELETE FROM retired_assets WHERE id = ?', id);
+        });
+      }
+      return result;
+    });
+  }
+
+  async discardOwnedAsset(roomKey: string, id: string): Promise<void> {
+    await this.serializeBackups(async () => {
+      if (!this.roomRow()) return this.env.ASSETS.delete(roomAssetKey(roomKey, id));
+      await this.ensureAssetsCounted(roomKey);
+      const backups = this.backups();
+      const sql = this.ctx.storage.sql;
+      if (backups.references(id)) {
+        this.ctx.storage.transactionSync(() => {
+          sql.exec('INSERT OR IGNORE INTO retired_assets SELECT id, size FROM asset_sizes WHERE id = ?', id);
+          this.dropAsset(id);
+        });
+      } else {
+        await this.env.ASSETS.delete(roomAssetKey(roomKey, id));
+        this.dropAsset(id);
+      }
+    });
+  }
+
+  private async ensureAssetsCounted(roomKey: string): Promise<void> {
+    if (!this.assetBytesCounted()) this.countAssetBytes(await listRoom(this.env.ASSETS, roomKey));
+  }
+
+  private backups(): RoomBackups {
+    return new RoomBackups(this.ctx.storage, this.env.ASSETS);
+  }
+
+  private backupRoom(userId: string): RoomRow | BackupError {
+    const room = this.roomRow();
+    if (!room) return 'room-not-found';
+    if (this.owner() !== userId) return 'forbidden';
+    if (this.restoreRow()) return 'room-restoring';
+    return room;
+  }
+
+  listBackups(userId: string): RoomBackupsResponse | BackupError {
+    const room = this.backupRoom(userId);
+    return typeof room === 'string' ? room : this.backups().list();
+  }
+
+  async takeBackup(userId: string): Promise<RoomBackup | BackupError> {
+    return this.serializeBackups(async () => {
+      const room = this.backupRoom(userId);
+      if (typeof room === 'string') return room;
+      const backups = this.backups();
+      if (backups.manualCount() >= parseConfig(this.env).backupManualKeep) return 'backup-manual-limit';
+      await this.ensureAssetsCounted(room.room_key);
+      this.engine.flushNow();
+      try {
+        return await backups.take(room.room_key, room, 'manual');
+      } catch (error) {
+        if (error instanceof SnapshotTooLarge) return 'backup-too-large';
+        throw error;
+      }
+    });
+  }
+
+  async deleteBackup(userId: string, id: string): Promise<'deleted' | BackupError> {
+    return this.serializeBackups(async () => {
+      const room = this.backupRoom(userId);
+      if (typeof room === 'string') return room;
+      const backups = this.backups();
+      if (!backups.has(id)) return 'backup-not-found';
+      if ((await this.lobby().pinnedBackups(room.room_key)).includes(id)) return 'backup-in-use';
+      backups.remove([id]);
+      await this.scheduleCleanup(Date.now());
+      await this.cleanBackups(room.room_key, backups);
+      return 'deleted';
+    });
+  }
+
+  async restoreBackup(id: string, init: RoomInit & { creator: RoomCreator }): Promise<'created' | BackupError> {
+    return this.serializeBackups(async () => {
+      const room = this.backupRoom(init.creatorUserId);
+      if (typeof room === 'string') return room;
+      if (!this.backups().has(id)) return 'backup-not-found';
+      const source = { roomKey: room.room_key, id };
+      if (!(await this.env.ASSETS.head(backupKey(source)))) return 'backup-not-found';
+      const made = await this.env.ACCOUNTS.getByName(init.creator.accountKey).createOwnedRoom(init, source);
+      return made ? 'created' : 'owned-room-limit';
+    });
+  }
+
+  private restoreRow(): RestoreRow | null {
+    const sql = this.ctx.storage.sql;
+    return tableExists(sql, 'room_restore') ? sql.exec<RestoreRow>('SELECT * FROM room_restore').one() : null;
+  }
+
+  private async resumeRestore(): Promise<void> {
+    const room = this.roomRow();
+    const job = this.restoreRow();
+    if (!room || !job) return;
+    const sql = this.ctx.storage.sql;
+    // Set the next alarm before copying so that eviction or a CPU limit never strands the job.
+    await this.ctx.storage.setAlarm(Date.now() + RESTORE_RETRY_MS);
+    try {
+      if (!job.installed) {
+        const object = await this.env.ASSETS.get(backupKey({ roomKey: job.source, id: job.backup_id }));
+        if (!object) throw new Error('Restore snapshot is missing');
+        const bytes = await object.arrayBuffer();
+        this.ctx.storage.transactionSync(() => {
+          const assets = installSnapshot(sql, bytes);
+          this.countAssetBytes([]);
+          for (const { id, size } of assets) sql.exec('INSERT INTO restore_assets VALUES (?, ?)', id, size);
+          sql.exec('UPDATE room_restore SET installed = 1');
+        });
+      }
+      const batch = sql
+        .exec<{ id: string; size: number }>('SELECT id, size FROM restore_assets LIMIT ?', RESTORE_BATCH)
+        .toArray();
+      for (const { id, size } of batch) {
+        const asset = await this.env.ASSETS.get(roomAssetKey(job.source, id));
+        if (!asset || asset.size !== size) throw new Error(`Restore asset is missing or has a wrong size: ${id}`);
+        await this.env.ASSETS.put(
+          roomAssetKey(room.room_key, id),
+          asset.body.pipeThrough(new FixedLengthStream(size)),
+          {
+            sha256: id,
+            httpMetadata: asset.httpMetadata,
+            customMetadata: asset.customMetadata,
+          }
+        );
+        this.ctx.storage.transactionSync(() => {
+          this.keepAsset(id, size);
+          sql.exec('DELETE FROM restore_assets WHERE id = ?', id);
+          sql.exec('UPDATE room_restore SET failures = 0');
+        });
+      }
+      if (sql.exec('SELECT 1 FROM restore_assets LIMIT 1').toArray().length > 0) {
+        await this.ctx.storage.setAlarm(Date.now() + RESTORE_STEP_MS);
+        return;
+      }
+      const gmIds = sql
+        .exec<{ user_id: string }>("SELECT user_id FROM seats WHERE role = 'gm'")
+        .toArray()
+        .map(({ user_id }) => user_id);
+      await this.lobby().setGameMasters(room.room_key, gmIds);
+      await this.lobby().finishRestore(room.room_key, this.roomRow()?.password_hash != null);
+      sql.exec('DROP TABLE restore_assets');
+      sql.exec('DROP TABLE room_restore');
+      await this.ctx.storage.deleteAlarm();
+    } catch (error) {
+      console.error('Room restore failed:', error);
+      const failures = sql
+        .exec<{ failures: number }>('UPDATE room_restore SET failures = failures + 1 RETURNING failures')
+        .one().failures;
+      if (failures >= RESTORE_MAX_FAILURES) {
+        await this.lobby().failRestore(room.room_key);
+        await this.ctx.storage.deleteAlarm();
+      }
+    }
+  }
+
+  private scheduleTable(): SqlStorage {
+    const sql = this.ctx.storage.sql;
+    sql.exec('CREATE TABLE IF NOT EXISTS backup_schedule (task TEXT PRIMARY KEY, due INTEGER NOT NULL)');
+    return sql;
+  }
+
+  private backupDue(task: 'auto' | 'cleanup' | 'next'): number | null {
+    const sql = this.ctx.storage.sql;
+    if (!tableExists(sql, 'backup_schedule')) return null;
+    return sql
+      .exec<{ due: number | null }>(
+        'SELECT MIN(due) AS due FROM backup_schedule WHERE task = ? OR ? = ?',
+        task,
+        task,
+        'next'
+      )
+      .one().due;
+  }
+
+  private async scheduleCleanup(at: number): Promise<void> {
+    this.scheduleTable().exec(
+      "INSERT INTO backup_schedule VALUES ('cleanup', ?) ON CONFLICT(task) DO UPDATE SET due = MIN(due, excluded.due)",
+      at
+    );
+    await this.ctx.storage.setAlarm(Math.min(this.engine.nextCheckAt(), at));
+  }
+
+  private async cleanBackups(roomKey: string, backups: RoomBackups): Promise<void> {
+    const sql = this.scheduleTable();
+    const config = parseConfig(this.env);
+    const pinned = await this.lobby().pinnedBackups(roomKey);
+    const excess = backups.prune(config.backupAutoKeep, pinned);
+    const remaining = await backups.collect(roomKey);
+    if (excess || remaining) {
+      sql.exec(
+        "UPDATE backup_schedule SET due = ? WHERE task = 'cleanup'",
+        Date.now() + (remaining ? 1000 : config.backupIntervalMs)
+      );
+    } else {
+      sql.exec("DELETE FROM backup_schedule WHERE task = 'cleanup'");
+    }
+  }
+
+  private async backupAlarm(): Promise<void> {
+    this.engine.expireSeats();
+    const room = this.roomRow();
+    if (!room) return;
+    const occupied = this.engine.seats().length > 0;
+    if (occupied) {
+      this.engine.dropStrayCursors();
+      // This also initializes the deadline for an occupied room carried over from an older Worker.
+      if (this.backupDue('auto') === null) this.occupied(this.engine.nextCheckAt());
+    } else if (room.emptied_at === null) this.emptied();
+    const due = this.backupDue('auto');
+    const now = Date.now();
+    if (due !== null && due <= now) await this.runAutomaticBackup(room, due, now);
+    const cleanup = this.backupDue('cleanup');
+    if (cleanup !== null && cleanup <= now) {
+      this.scheduleTable().exec("UPDATE backup_schedule SET due = ? WHERE task = 'cleanup'", now + RESTORE_RETRY_MS);
+      await this.ctx.storage.setAlarm(now + RESTORE_RETRY_MS);
+      try {
+        await this.cleanBackups(room.room_key, this.backups());
+      } catch (error) {
+        console.error('Room backup cleanup failed:', error);
+      }
+    }
+    if (this.engine.seats().length > 0) this.recheckAt(this.engine.nextCheckAt());
+    else {
+      const next = this.backupDue('next');
+      if (next === null) await this.ctx.storage.deleteAlarm();
+      else await this.ctx.storage.setAlarm(next);
+    }
+    this.lobbyChanged(room.room_key);
+  }
+
+  private async runAutomaticBackup(room: RoomRow, due: number, now: number): Promise<void> {
+    const sql = this.scheduleTable();
+    const config = parseConfig(this.env);
+    // Schedule a retry before external I/O; a departure can replace this deadline meanwhile.
+    const retryAt = now + RESTORE_RETRY_MS;
+    sql.exec("UPDATE backup_schedule SET due = ? WHERE task = 'auto' AND due = ?", retryAt, due);
+    this.recheckAt(this.engine.nextCheckAt());
+    try {
+      await this.ensureAssetsCounted(room.room_key);
+      this.engine.flushNow();
+      await this.backups().take(room.room_key, room, 'auto');
+      this.backups().noteAutoFailure(null);
+      await this.scheduleCleanup(now);
+    } catch (error) {
+      console.error('Automatic room backup failed:', error);
+      const tooLarge = error instanceof SnapshotTooLarge;
+      this.backups().noteAutoFailure({ at: now, reason: tooLarge ? 'too-large' : 'error' });
+      if (!tooLarge) return;
+    }
+    if (this.engine.seats().length > 0) {
+      sql.exec(
+        "UPDATE backup_schedule SET due = ? WHERE task = 'auto' AND due = ?",
+        now + config.backupIntervalMs,
+        retryAt
+      );
+    } else {
+      sql.exec("DELETE FROM backup_schedule WHERE task = 'auto' AND due = ?", retryAt);
+    }
   }
 
   // ---- The room's row ----

@@ -434,7 +434,35 @@ export interface CreateRoomRequest {
   password?: string;
 }
 
-/** The answer to POST /v1/rooms (201). */
+export type BackupKind = 'auto' | 'manual';
+
+export interface RoomBackup {
+  id: string;
+  takenAt: number;
+  kind: BackupKind;
+  bytes: number;
+}
+
+export interface RoomBackupsResponse {
+  backups: RoomBackup[];
+  /** Encoded snapshots plus assets retained exclusively for backups. */
+  bytes: number;
+  retiredBytes: number;
+  /** The last automatic backup that failed, until one succeeds again. */
+  autoFailure?: BackupFailure;
+}
+
+/** Why an automatic backup could not be taken: the table was too large, or something else went wrong. */
+export interface BackupFailure {
+  at: number;
+  reason: 'too-large' | 'error';
+}
+
+export interface RestoreRoomRequest {
+  name: string;
+}
+
+/** The answer to room creation or restoration (201). */
 export interface CreateRoomResponse {
   /** The room's key. Used to join with GET /v1/rooms/:roomKey/ws, and in invite links. */
   roomKey: string;
@@ -444,6 +472,8 @@ export interface CreateRoomResponse {
 
 /** One row of GET /v1/rooms. */
 export interface RoomSummary {
+  /** Asset and state copying is still in progress, or needs operator attention. */
+  restoreStatus?: 'restoring' | 'failed';
   persistent?: boolean;
   owned?: boolean;
   roomKey: string;

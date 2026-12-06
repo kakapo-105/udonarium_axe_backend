@@ -40,7 +40,7 @@ const listBlocked = async (bucket: R2Bucket): Promise<string[]> => {
 };
 
 /** The assets kept for a room, up to MAX_LIST_PAGES pages of them. */
-const listRoom = async (bucket: R2Bucket, roomKey: string): Promise<RoomAsset[]> => {
+export const listRoom = async (bucket: R2Bucket, roomKey: string): Promise<RoomAsset[]> => {
   const assets: RoomAsset[] = [];
   let cursor: string | undefined;
   for (let page = 0; page < MAX_LIST_PAGES; page++) {
@@ -65,6 +65,28 @@ const listRoom = async (bucket: R2Bucket, roomKey: string): Promise<RoomAsset[]>
   return assets;
 };
 
+export async function putAsset(
+  bucket: R2Bucket,
+  roomKey: string,
+  id: string,
+  body: ReadableStream<Uint8Array>,
+  length: number,
+  type: string,
+  name: string
+): Promise<'stored' | 'hash-mismatch'> {
+  try {
+    await bucket.put(roomAssetKey(roomKey, id), body.pipeThrough(new FixedLengthStream(length)), {
+      sha256: id,
+      httpMetadata: { contentType: type },
+      ...(name ? { customMetadata: { name } } : {}),
+    });
+  } catch (err) {
+    if (err instanceof Error && err.message.includes(R2_BAD_DIGEST)) return 'hash-mismatch';
+    throw err;
+  }
+  return 'stored';
+}
+
 /** Keeps a room's assets in R2 and serves them through the Cache API. */
 export const r2Assets = (
   env: Env,
@@ -77,10 +99,12 @@ export const r2Assets = (
     waitUntil(running.catch(() => undefined));
     return running;
   };
+  const room = (key: string) => env.ROOMS.getByName(key);
   return {
     blocked: async (id) => (await env.ASSETS.head(blockedKeyOf(id))) !== null,
 
-    exists: async (roomKey, id) => (await env.ASSETS.head(roomAssetKey(roomKey, id))) !== null,
+    exists: async (roomKey, id) =>
+      (await env.ASSETS.head(roomAssetKey(roomKey, id))) !== null && !(await room(roomKey).isRetiredAsset(id)),
 
     /**
      * Puts it in R2 and counts it in the room's total. The two go on together under waitUntil, so that
@@ -89,20 +113,11 @@ export const r2Assets = (
      */
     store: (roomKey, id, body, length, type, name) =>
       together(async () => {
-        // R2 checks the hash while it writes. When the length differs from Content-Length, it stops
-        // mid-stream.
-        try {
-          await env.ASSETS.put(roomAssetKey(roomKey, id), body.pipeThrough(new FixedLengthStream(length)), {
-            sha256: id,
-            httpMetadata: { contentType: type },
-            ...(name ? { customMetadata: { name } } : {}),
-          });
-        } catch (err) {
-          if (err instanceof Error && err.message.includes(R2_BAD_DIGEST)) return 'hash-mismatch';
-          throw err;
-        }
-        await env.ROOMS.getByName(roomKey).keepAsset(id, length);
-        return 'stored';
+        const target = room(roomKey);
+        if (await target.hasOwner()) return target.storeOwnedAsset(roomKey, id, body, length, type, name);
+        const result = await putAsset(env.ASSETS, roomKey, id, body, length, type, name);
+        if (result === 'stored') await target.keepAsset(id, length);
+        return result;
       }),
 
     /**
@@ -112,7 +127,9 @@ export const r2Assets = (
      */
     discard: (roomKey, id) =>
       together(async () => {
-        await env.ROOMS.getByName(roomKey).dropAsset(id);
+        const target = room(roomKey);
+        if (await target.hasOwner()) return target.discardOwnedAsset(roomKey, id);
+        await target.dropAsset(id);
         await env.ASSETS.delete(roomAssetKey(roomKey, id));
       }),
 
@@ -121,6 +138,7 @@ export const r2Assets = (
      * cache is answered from the cache (so that GET and HEAD do not give different answers).
      */
     head: async (request, roomKey, id) => {
+      if (await room(roomKey).isRetiredAsset(id)) return failure(404, 'not-found');
       const cached = await caches.default.match(request.url);
       if (cached) return privately(new Response(null, { status: 200, headers: cached.headers }));
       if (!(await limit(request, 'read'))) return failure(429, 'rate-limited');
@@ -130,6 +148,7 @@ export const r2Assets = (
     },
 
     read: async (request, roomKey, id) => {
+      if (await room(roomKey).isRetiredAsset(id)) return failure(404, 'not-found');
       // A response a Worker makes does not stay in the CDN, so the Cache API takes the reads from the same
       // data center. The cache is looked up after the token is checked, so even what is left in the cache
       // does not go back to someone without a token.
@@ -166,7 +185,11 @@ export const r2Assets = (
       return privately(response);
     },
 
-    list: (roomKey) => listRoom(env.ASSETS, roomKey),
+    list: async (roomKey) => {
+      const [listed, retired] = await Promise.all([listRoom(env.ASSETS, roomKey), room(roomKey).retiredAssets()]);
+      const ids = new Set(retired);
+      return listed.filter(({ id }) => !ids.has(id));
+    },
 
     /**
      * What the room's assets take up, as the room keeps it. The first time, they are listed and

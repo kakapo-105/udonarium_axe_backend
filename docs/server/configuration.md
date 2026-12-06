@@ -73,6 +73,10 @@ BANや緊急停止で断った人に見せる問い合わせ先です。`https:/
 問い合わせ先は、断られた人のだれにでも見えるので、秘密の値ではありません。
 `https://`か`mailto:`で始まらないと、設定の誤りとして、部屋のサーバーのすべてのリクエストに`500 config-invalid`を返します。
 
+### 永続部屋のバックアップ（Cloudflare版）
+
+`BACKUP_INTERVAL_MINUTES`（既定30分）、`BACKUP_AUTO_KEEP`（既定20件）、`BACKUP_MANUAL_KEEP`（既定5件）をWorkerの環境変数で設定します。動きと復旧手順は[永続部屋のバックアップ](/operate/room-backups)を見てください。
+
 ### `ROOM_STORAGE_LIMIT_MB`
 
 1つの部屋に置ける画像と音声の合計を、MB（100万バイト）の整数で書きます（例：`500`）。

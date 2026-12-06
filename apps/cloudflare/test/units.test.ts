@@ -25,11 +25,12 @@ describe('sweepOrphans', () => {
   const at = (msAgo: number) => new Date(Date.now() - msAgo);
   const bucketHolding = (
     roomObjects: { key: string; uploaded: Date }[],
-    topObjects: { key: string; uploaded: Date }[] = []
+    topObjects: { key: string; uploaded: Date }[] = [],
+    backupObjects: { key: string; uploaded: Date }[] = []
   ) => {
     const bucket = {
       list: vi.fn(async (options: R2ListOptions) => ({
-        objects: options.prefix === 'rooms/' ? roomObjects : topObjects,
+        objects: options.prefix === 'rooms/' ? roomObjects : options.prefix === 'backups/' ? backupObjects : topObjects,
       })),
       delete: vi.fn(async () => undefined),
     };
@@ -85,6 +86,22 @@ describe('sweepOrphans', () => {
     expect(bucket.delete).not.toHaveBeenCalled();
   });
 
+  it('sweeps orphaned backups and preserves snapshots of known rooms', async () => {
+    const old = at(2 * ORPHAN_GRACE_MS);
+    const orphan = `backups/${GONE}/snapshot`;
+    const kept = `backups/${ROOM}/snapshot`;
+    const bucket = bucketHolding(
+      [],
+      [],
+      [
+        { key: orphan, uploaded: old },
+        { key: kept, uploaded: old },
+      ]
+    );
+    expect(await sweepOrphans(bucket, async () => [ROOM], 'start')).toBe(1);
+    expect(bucket.delete).toHaveBeenCalledWith([orphan]);
+  });
+
   it('starts from a random place shaped like a room key', () => {
     expect(randomStart()).toMatch(/^[0-9a-f]{32}$/);
     expect(randomStart()).not.toBe(randomStart());
@@ -96,6 +113,8 @@ describe('deleteRoomAssets', () => {
     const pages = [
       { objects: [{ key: 'rooms/r/1' }, { key: 'rooms/r/2' }], truncated: true, cursor: 'next' },
       { objects: [{ key: 'rooms/r/3' }], truncated: false },
+      { objects: [{ key: 'backups/r/snapshot' }], truncated: false },
+      { objects: [], truncated: false },
       { objects: [], truncated: false },
     ];
     const bucket = {
@@ -103,7 +122,7 @@ describe('deleteRoomAssets', () => {
       delete: vi.fn(async () => undefined),
     } as unknown as R2Bucket & { list: ReturnType<typeof vi.fn>; delete: ReturnType<typeof vi.fn> };
 
-    expect(await deleteRoomAssets(bucket, 'r')).toBe(3);
+    expect(await deleteRoomAssets(bucket, 'r')).toBe(4);
     expect(await deleteRoomAssets(bucket, 'r')).toBe(0);
 
     expect(bucket.list).toHaveBeenNthCalledWith(1, { prefix: 'rooms/r/', limit: 1000 });
@@ -112,7 +131,7 @@ describe('deleteRoomAssets', () => {
       limit: 1000,
       cursor: 'next',
     });
-    expect(bucket.delete).toHaveBeenCalledTimes(2);
+    expect(bucket.delete).toHaveBeenCalledTimes(3);
   });
 });
 
@@ -126,6 +145,9 @@ describe('parseConfig', () => {
     expect(parseConfig(valid)).toEqual({
       allowedOrigins: ['https://a.example', 'https://b.example'],
       roomRetentionSeconds: 24 * 60 * 60,
+      backupIntervalMs: 30 * 60_000,
+      backupAutoKeep: 20,
+      backupManualKeep: 5,
       login: null,
       admin: null,
       adminWebhook: null,
@@ -216,7 +238,7 @@ describe('r2Assets', () => {
     const del = vi.fn(async () => undefined);
     const fakeEnv = {
       ASSETS: { delete: del },
-      ROOMS: { getByName: () => ({ dropAsset }) },
+      ROOMS: { getByName: () => ({ dropAsset, hasOwner: async () => false }) },
     } as unknown as Env;
 
     await r2Assets(
@@ -237,7 +259,7 @@ describe('r2Assets', () => {
         put: vi.fn(async () => null),
         delete: vi.fn().mockRejectedValueOnce(new Error('down')),
       },
-      ROOMS: { getByName: () => ({ keepAsset, dropAsset: async () => undefined }) },
+      ROOMS: { getByName: () => ({ keepAsset, dropAsset: async () => undefined, hasOwner: async () => false }) },
     } as unknown as Env;
     const assets = r2Assets(
       fakeEnv,

@@ -56,7 +56,7 @@ describe('PUT /v1/rooms/:roomKey/assets/:id', () => {
   });
 
   it.each([
-    ['looks for assets whose room is gone now and then', 0, 2],
+    ['looks for assets whose room is gone now and then', 0, 3],
     ['leaves the sweeping to other uploads mostly', 0.99, 0],
   ])('%s', async (_name, random, lists) => {
     vi.spyOn(Math, 'random').mockReturnValue(random);

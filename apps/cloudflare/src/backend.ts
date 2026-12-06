@@ -106,6 +106,10 @@ export const cloudflareBackend = (env: Env, waitUntil: (work: Promise<unknown>) 
     persistent: {
       create: (init) => env.ACCOUNTS.getByName(init.creator.accountKey).createOwnedRoom(init),
       hasRooms: (userId) => lobby().hasRooms(userId),
+      backups: (roomKey, userId) => room(roomKey).listBackups(userId),
+      takeBackup: (roomKey, userId) => room(roomKey).takeBackup(userId),
+      deleteBackup: (roomKey, userId, id) => room(roomKey).deleteBackup(userId, id),
+      restoreBackup: (roomKey, id, init) => room(roomKey).restoreBackup(id, init),
     },
     account: (accountKey) => env.ACCOUNTS.getByName(accountKey),
     assets: r2Assets(env, waitUntil, limit),

@@ -1,5 +1,6 @@
 import { DurableObject } from 'cloudflare:workers';
 import type { RoomInit } from '../core/http/backend';
+import type { RestoreSource } from '../rooms/backups';
 import { LOBBY_NAME } from '../rooms/lobby';
 
 import { ACCOUNT_USER_ID_PREFIX } from '../../contracts/protocol';
@@ -168,13 +169,13 @@ export class AccountDurableObject extends DurableObject<Env> {
   }
 
   /** Serializes creation with account erasure, so an owner cannot disappear during creation. */
-  async createOwnedRoom(init: RoomInit): Promise<boolean> {
+  async createOwnedRoom(init: RoomInit, source?: RestoreSource): Promise<boolean> {
     const result = await this.ctx.blockConcurrencyWhile(async (): Promise<{ made: boolean; error?: unknown }> => {
       if (this.account()?.userId !== init.creatorUserId) return { made: false };
       const lobby = this.env.LOBBY.getByName(LOBBY_NAME);
-      if (!(await lobby.reserve(init))) return { made: false };
+      if (!(await lobby.reserve(init, source))) return { made: false };
       try {
-        await this.env.ROOMS.getByName(init.roomKey).create(init);
+        await this.env.ROOMS.getByName(init.roomKey).create(init, source);
         return { made: true };
       } catch (error) {
         await this.env.ROOMS.getByName(init.roomKey).deleteRoom(null);

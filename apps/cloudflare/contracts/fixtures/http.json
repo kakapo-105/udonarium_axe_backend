@@ -1,4 +1,46 @@
 {
+  "roomBackups": {
+    "backups": [
+      {
+        "id": "1234567890abcdef1234567890abcdef",
+        "takenAt": 1796577600000,
+        "kind": "manual",
+        "bytes": 417
+      }
+    ],
+    "bytes": 673,
+    "retiredBytes": 256
+  },
+  "manualBackup": {
+    "id": "1234567890abcdef1234567890abcdef",
+    "takenAt": 1796577600000,
+    "kind": "manual",
+    "bytes": 417
+  },
+  "restoreRoomRequest": {
+    "name": "月夜の卓（12/06 21:00の復元）"
+  },
+  "restoreRoomResponse": {
+    "roomKey": "0123456789abcdef0123456789abcdef",
+    "roomId": "Qr7"
+  },
+  "backupErrors": [
+    {
+      "error": "backup-not-found"
+    },
+    {
+      "error": "backup-manual-limit"
+    },
+    {
+      "error": "backup-too-large"
+    },
+    {
+      "error": "backup-in-use"
+    },
+    {
+      "error": "room-restoring"
+    }
+  ],
   "description": "HTTP の要求と返事の例。サーバーのテストは、実際の返事が同じ形（キーと値の型）であることを確かめる。値は例",
   "createRoomRequest": {
     "name": "Friday table",

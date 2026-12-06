@@ -9,6 +9,11 @@ import { ConfigError } from '../config/login.js';
 export type ErrorCode =
   | 'persistent-unavailable'
   | 'owned-room-limit'
+  | 'backup-not-found'
+  | 'backup-manual-limit'
+  | 'backup-too-large'
+  | 'backup-in-use'
+  | 'room-restoring'
   | 'owned-rooms-exist'
   | 'invalid-id'
   | 'invalid-request'

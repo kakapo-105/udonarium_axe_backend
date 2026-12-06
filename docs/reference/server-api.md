@@ -157,6 +157,28 @@ HTTPのまま断ると、ブラウザには理由が読めないためです。
 トークンやパスワードはURLに載せません。
 パスワードは、つないだあとの`hello`で送ります。
 
+### 永続部屋のバックアップ
+
+所有者のアクセストークンが必要です。Cloudflare版で使えます。Vercel版では`409 persistent-unavailable`を返します。部屋がなければ`404 room-not-found`、所有者以外には`403 forbidden`を返します。
+
+| メソッドとパス | 成功時の応答 |
+| --- | --- |
+| `GET /v1/rooms/:roomKey/backups` | `200`、`{ backups: [{ id, takenAt, kind, bytes }], bytes, retiredBytes, autoFailure? }` |
+| `POST /v1/rooms/:roomKey/backups` | `201`、作った手動バックアップの`{ id, takenAt, kind, bytes }` |
+| `DELETE /v1/rooms/:roomKey/backups/:id` | `204` |
+| `POST /v1/rooms/:roomKey/backups/:id/restore` | `{ name }`を受け取り、`201`と新しい部屋の`{ roomKey, roomId }` |
+
+`takenAt`はUnix時刻のミリ秒、`kind`は`auto`または`manual`です。一覧の`bytes`はスナップショットとバックアップのために残しているアセットの合計です。後者だけの量を`retiredBytes`で返します。最後の自動バックアップが失敗していると、次に成功するまで`autoFailure: { at, reason }`が付きます。`reason`は、卓が大きすぎたときは`too-large`、それ以外は`error`です。復元先の部屋一覧と個別取得には、復元中に`restoreStatus: "restoring"`、再試行を終えても失敗した場合に`restoreStatus: "failed"`が付きます。
+
+| 状態 | コード | 条件 |
+| --- | --- | --- |
+| 404 | `backup-not-found` | 指定したバックアップがない |
+| 409 | `backup-manual-limit` | 手動バックアップの保存件数が上限に達した |
+| 409 | `backup-in-use` | 削除対象の部屋かバックアップを復元が使っている |
+| 409 | `room-restoring` | 復元先の部屋の準備が終わっていない |
+| 409 | `owned-room-limit` | 所有する部屋が10件あり、復元先を作れない |
+| 413 | `backup-too-large` | 卓の状態が大きく、スナップショットとして保存できない |
+
 ## 部屋のアセット
 
 ### 部屋のアセットのトークン

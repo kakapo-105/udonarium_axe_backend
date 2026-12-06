@@ -10,6 +10,7 @@
 
 ### Cloudflare版
 
+- [永続部屋のバックアップと復旧](/operate/room-backups)
 - **Workersのダッシュボード**：リクエスト数、エラーの割合、CPU時間。`observability`を有効にしてあるので、ログもダッシュボードで見られます。
 - **R2のダッシュボード**：バケットの大きさと、Class A・Class Bの操作数。
 - **Durable Objectsのダッシュボード**：リクエスト数、動いていた時間（GB-s）、SQLiteの読み書きした行と大きさ。

@@ -1,4 +1,12 @@
-import type { Account, DirectUploadTarget, RoomAsset, RoomSummary } from '../../../contracts/protocol.js';
+import type {
+  Account,
+  DirectUploadTarget,
+  RoomAsset,
+  RoomBackup,
+  RoomBackupsResponse,
+  RoomSummary,
+} from '../../../contracts/protocol.js';
+import type { Claims } from '../auth/tokens.js';
 import type { Profile, Secret, Session } from '../auth/secrets.js';
 import type { AdminConfig } from '../config/admin.js';
 import type { LoginConfig } from '../config/login.js';
@@ -162,6 +170,16 @@ export interface DirectUploads {
   release(path: string): Promise<void>;
 }
 
+export type BackupError =
+  | 'room-not-found'
+  | 'forbidden'
+  | 'backup-not-found'
+  | 'backup-manual-limit'
+  | 'backup-too-large'
+  | 'backup-in-use'
+  | 'room-restoring'
+  | 'owned-room-limit';
+
 /**
  * What the room server hands to the shared routes. It is made for each request and takes only the
  * Request.
@@ -183,7 +201,10 @@ export interface ServerBackend {
   rooms: {
     create(init: RoomInit): Promise<void>;
     /** Deletes a room. Its GM can delete it; with userId null, the operator, whoever is GM. */
-    remove(roomKey: string, userId: string | null): Promise<'deleted' | 'not-found' | 'not-game-master'>;
+    remove(
+      roomKey: string,
+      userId: string | null
+    ): Promise<'deleted' | 'not-found' | 'not-game-master' | 'backup-in-use'>;
     canUpload(roomKey: string, userId: string): Promise<'ok' | 'room-not-found' | 'not-a-player'>;
     /**
      * Whether someone taking an asset out of the room is seated in it now as its GM, or as a player
@@ -201,6 +222,14 @@ export interface ServerBackend {
   persistent?: {
     create(init: RoomInit & { creator: RoomCreator }): Promise<boolean>;
     hasRooms(userId: string): Promise<boolean>;
+    backups(roomKey: string, userId: string): Promise<RoomBackupsResponse | BackupError>;
+    takeBackup(roomKey: string, userId: string): Promise<RoomBackup | BackupError>;
+    deleteBackup(roomKey: string, userId: string, id: string): Promise<'deleted' | BackupError>;
+    restoreBackup(
+      roomKey: string,
+      id: string,
+      init: RoomInit & { creator: RoomCreator }
+    ): Promise<'created' | BackupError>;
   };
   account(accountKey: string): AccountPort;
   assets: AssetBackend;
@@ -209,5 +238,9 @@ export interface ServerBackend {
 
 /** The Hono type of the shared routes. The room server sets config and backend first. */
 export interface ServerEnv {
-  Variables: { config: ServerConfig; backend: ServerBackend };
+  Variables: {
+    config: ServerConfig;
+    backend: ServerBackend;
+    backupAccess: { persistent: NonNullable<ServerBackend['persistent']>; claims: Claims<'access'> };
+  };
 }

@@ -1,9 +1,10 @@
 import { Hono } from 'hono';
+import type { Context, Next } from 'hono';
 import { boolean, maxLength, minLength, nullish, object, optional, pipe, safeParse, string } from 'valibot';
 
 import { MAX_PASSWORD_LENGTH, MAX_ROOM_NAME_LENGTH } from '../../../../contracts/protocol.js';
 import type { CreateRoomResponse, RoomListResponse, RoomResponse } from '../../../../contracts/protocol.js';
-import type { ServerEnv } from '../backend.js';
+import type { BackupError, ServerEnv } from '../backend.js';
 import { fail } from '../errors.js';
 import { accountBanOf, addressBanOf, note, pausedNow } from '../moderation.js';
 import { bearerOf } from '../request.js';
@@ -118,8 +119,85 @@ roomRoutes.delete('/:roomKey', async (c) => {
   if (!(await backend.limit(c.req.raw, 'room'))) return fail(c, 429, 'rate-limited');
   const result = await backend.rooms.remove(roomKey, claims.uid);
   if (result === 'not-found') return fail(c, 404, 'room-not-found');
+  if (result === 'backup-in-use') return fail(c, 409, result);
   if (result === 'not-game-master') return fail(c, 403, 'not-game-master');
   return c.body(null, 204);
+});
+
+const backupErrors = {
+  'room-not-found': 404,
+  forbidden: 403,
+  'backup-not-found': 404,
+  'backup-manual-limit': 409,
+  'backup-too-large': 413,
+  'backup-in-use': 409,
+  'room-restoring': 409,
+  'owned-room-limit': 409,
+} as const satisfies Record<BackupError, number>;
+
+roomRoutes.use('/:roomKey/backups', backupAccess);
+roomRoutes.use('/:roomKey/backups/:id', backupAccess);
+roomRoutes.use('/:roomKey/backups/:id/restore', backupAccess);
+
+async function backupAccess(c: Context<ServerEnv>, next: Next) {
+  const { backend, config } = c.var;
+  if (!backend.persistent) return fail(c, 409, 'persistent-unavailable');
+  const { roomKey, id } = c.req.param();
+  if (!ROOM_KEY.test(roomKey) || (id !== undefined && !ROOM_KEY.test(id))) return fail(c, 400, 'invalid-id');
+  if (!config.login) return fail(c, 503, 'login-unavailable');
+  const claims = bearerOf(c, config.login);
+  if (!claims) return fail(c, 401, 'login-required');
+  if (!(await backend.limit(c.req.raw, c.req.method === 'GET' ? 'read' : 'room'))) return fail(c, 429, 'rate-limited');
+  c.set('backupAccess', { persistent: backend.persistent, claims });
+  await next();
+}
+
+roomRoutes.get('/:roomKey/backups', async (c) => {
+  const { persistent, claims } = c.var.backupAccess;
+  const result = await persistent.backups(c.req.param('roomKey'), claims.uid);
+  return typeof result === 'string' ? fail(c, backupErrors[result], result) : c.json(result);
+});
+
+roomRoutes.post('/:roomKey/backups', async (c) => {
+  const { persistent, claims } = c.var.backupAccess;
+  const result = await persistent.takeBackup(c.req.param('roomKey'), claims.uid);
+  return typeof result === 'string' ? fail(c, backupErrors[result], result) : c.json(result, 201);
+});
+
+roomRoutes.delete('/:roomKey/backups/:id', async (c) => {
+  const { persistent, claims } = c.var.backupAccess;
+  const result = await persistent.deleteBackup(c.req.param('roomKey'), claims.uid, c.req.param('id'));
+  return result === 'deleted' ? c.body(null, 204) : fail(c, backupErrors[result], result);
+});
+
+const restoreSchema = object({ name: createSchema.entries.name });
+
+roomRoutes.post('/:roomKey/backups/:id/restore', async (c) => {
+  const { backend, config } = c.var;
+  const { persistent, claims } = c.var.backupAccess;
+  if (config.roomStorageLimitBytes === null) return fail(c, 409, 'persistent-unavailable');
+  if ((await addressBanOf(c, true)) ?? (await accountBanOf(c, claims.sub, true))) return fail(c, 403, 'banned');
+  if (await pausedNow(c, 'rooms')) return fail(c, 503, 'paused');
+  const parsed = safeParse(restoreSchema, await c.req.json().catch(() => null));
+  if (!parsed.success) return fail(c, 400, 'invalid-request');
+  const account = await backend.account(claims.sub).account();
+  if (account?.userId !== claims.uid) return fail(c, 401, 'login-required');
+  const { name } = parsed.output;
+  const roomKey = randomRoomKey();
+  const roomId = randomRoomId();
+  const result = await persistent.restoreBackup(c.req.param('roomKey'), c.req.param('id'), {
+    persistent: true,
+    roomKey,
+    roomId,
+    name,
+    password: '',
+    creatorUserId: claims.uid,
+    host: new URL(c.req.url).host,
+    creator: { accountKey: claims.sub, address: backend.addressOf(c.req.raw) },
+  });
+  if (result !== 'created') return fail(c, backupErrors[result], result);
+  note(c, { kind: 'room', accountKey: claims.sub, name: claims.name, roomKey, detail: name });
+  return c.json<CreateRoomResponse>({ roomKey, roomId }, 201);
 });
 
 /** Room assets. When the room key is in the wrong form, there is no need to ask the room server. */

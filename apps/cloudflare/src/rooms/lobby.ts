@@ -1,5 +1,6 @@
 import { DurableObject } from 'cloudflare:workers';
 
+import type { RestoreSource } from './backups';
 import type { RoomSummary } from '../../contracts/protocol';
 import { MAX_ADMIN_ROOMS } from '../core/http/backend';
 import type { AdminRoom, RoomCreator, RoomInit } from '../core/http/backend';
@@ -16,6 +17,7 @@ const MAX_OWNED_ROOMS = 10;
 /** The columns for the list and for a lookup by key. The first ? is the user id checked for being a GM. */
 const SUMMARY_COLUMNS = `SELECT room_key, room_id, name, has_password, members,
        (SELECT user_id FROM owners WHERE owners.room_key = rooms.room_key) AS owner_id,
+       (SELECT status FROM room_restores WHERE destination = rooms.room_key) AS restore_status,
        EXISTS (SELECT 1 FROM game_masters
                WHERE game_masters.room_key = rooms.room_key AND user_id = ?) AS game_master
      FROM rooms`;
@@ -27,6 +29,7 @@ const summaryOf = (row: RoomRow, userId?: string): RoomSummary => ({
   name: row.name,
   hasPassword: row.has_password === 1,
   members: row.members,
+  ...(row.restore_status === null ? {} : { restoreStatus: row.restore_status }),
   ...(row.owner_id !== null
     ? { persistent: true, ...(row.owner_id === userId ? { owned: true, deletable: true } : {}) }
     : row.game_master === 1
@@ -44,6 +47,7 @@ interface RoomRow extends Record<string, SqlStorageValue> {
   has_password: number;
   members: number;
   game_master: number;
+  restore_status: 'restoring' | 'failed' | null;
   owner_id: string | null;
 }
 
@@ -68,6 +72,10 @@ export class LobbyDurableObject extends DurableObject<Env> {
     super(ctx, env);
     ctx.storage.sql.exec('CREATE TABLE IF NOT EXISTS owners (room_key TEXT PRIMARY KEY, user_id TEXT NOT NULL)');
     ctx.storage.sql.exec('CREATE INDEX IF NOT EXISTS owners_by_user ON owners(user_id)');
+    ctx.storage.sql.exec(`CREATE TABLE IF NOT EXISTS room_restores (
+      destination TEXT PRIMARY KEY, source TEXT NOT NULL, backup_id TEXT NOT NULL, status TEXT NOT NULL
+    )`);
+    ctx.storage.sql.exec('CREATE INDEX IF NOT EXISTS room_restores_by_source ON room_restores(source)');
     ctx.storage.sql.exec(`CREATE TABLE IF NOT EXISTS rooms (
       room_key TEXT PRIMARY KEY,
       room_id TEXT NOT NULL,
@@ -92,13 +100,15 @@ export class LobbyDurableObject extends DurableObject<Env> {
   }
 
   /** Reserves one of the owner's slots before the room is made; the caller removes it again when making fails. */
-  reserve(init: RoomInit): boolean {
+  reserve(init: RoomInit, source?: RestoreSource): boolean {
     const sql = this.ctx.storage.sql;
     const count = sql
       .exec<{ n: number }>('SELECT COUNT(*) AS n FROM owners WHERE user_id = ?', init.creatorUserId)
       .one().n;
     if (count >= MAX_OWNED_ROOMS) return false;
     sql.exec('INSERT INTO owners (room_key, user_id) VALUES (?, ?)', init.roomKey, init.creatorUserId);
+    if (source)
+      sql.exec("INSERT INTO room_restores VALUES (?, ?, ?, 'restoring')", init.roomKey, source.roomKey, source.id);
     this.register(
       {
         roomKey: init.roomKey,
@@ -172,7 +182,24 @@ export class LobbyDurableObject extends DurableObject<Env> {
     }
   }
 
+  pinnedBackups(roomKey: string): string[] {
+    return this.ctx.storage.sql
+      .exec<{ backup_id: string }>('SELECT DISTINCT backup_id FROM room_restores WHERE source = ?', roomKey)
+      .toArray()
+      .map((row) => row.backup_id);
+  }
+
+  finishRestore(roomKey: string, hasPassword: boolean): void {
+    this.ctx.storage.sql.exec('UPDATE rooms SET has_password = ? WHERE room_key = ?', Number(hasPassword), roomKey);
+    this.ctx.storage.sql.exec('DELETE FROM room_restores WHERE destination = ?', roomKey);
+  }
+
+  failRestore(roomKey: string): void {
+    this.ctx.storage.sql.exec("UPDATE room_restores SET status = 'failed' WHERE destination = ?", roomKey);
+  }
+
   remove(roomKey: string): void {
+    this.ctx.storage.sql.exec('DELETE FROM room_restores WHERE destination = ?', roomKey);
     this.ctx.storage.sql.exec('DELETE FROM rooms WHERE room_key = ?', roomKey);
     this.ctx.storage.sql.exec('DELETE FROM game_masters WHERE room_key = ?', roomKey);
     this.ctx.storage.sql.exec('DELETE FROM creators WHERE room_key = ?', roomKey);
@@ -218,7 +245,10 @@ export class LobbyDurableObject extends DurableObject<Env> {
       const part = roomKeys.slice(start, start + MAX_BINDINGS);
       const rows = this.ctx.storage.sql
         .exec<{ room_key: string }>(
-          `SELECT room_key FROM rooms WHERE room_key IN (${part.map(() => '?').join(', ')})`,
+          `WITH requested(room_key) AS (VALUES ${part.map(() => '(?)').join(', ')})
+           SELECT room_key FROM requested
+           WHERE EXISTS (SELECT 1 FROM rooms WHERE rooms.room_key = requested.room_key)
+              OR EXISTS (SELECT 1 FROM room_restores WHERE source = requested.room_key)`,
           ...part
         )
         .toArray();

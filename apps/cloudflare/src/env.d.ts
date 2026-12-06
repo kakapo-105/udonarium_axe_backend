@@ -45,6 +45,9 @@ declare namespace Cloudflare {
     ADMIN_WEBHOOK_URL?: string;
     /** The time from the last person leaving until the room is deleted. */
     ROOM_RETENTION_HOURS: string;
+    BACKUP_INTERVAL_MINUTES?: string;
+    BACKUP_AUTO_KEEP?: string;
+    BACKUP_MANUAL_KEEP?: string;
     /** The SkyWay app id. With it and SKYWAY_SECRET set, the Worker issues SkyWay tokens. */
     SKYWAY_APP_ID?: string;
     /** The SkyWay app's secret key (set as a secret). */
