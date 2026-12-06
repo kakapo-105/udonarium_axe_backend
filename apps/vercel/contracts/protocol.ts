@@ -417,6 +417,7 @@ export const COME_BACK_REASONS = ['rotate', 'moved'] as const;
 
 /** The body of POST /v1/rooms. */
 export interface CreateRoomRequest {
+  persistent?: boolean;
   name: string;
   password?: string;
 }
@@ -431,6 +432,8 @@ export interface CreateRoomResponse {
 
 /** One row of GET /v1/rooms. */
 export interface RoomSummary {
+  persistent?: boolean;
+  owned?: boolean;
   roomKey: string;
   roomId: string;
   name: string;

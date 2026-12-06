@@ -1,5 +1,5 @@
 import { Hono } from 'hono';
-import { maxLength, minLength, nullish, object, pipe, safeParse, string } from 'valibot';
+import { boolean, maxLength, minLength, nullish, object, optional, pipe, safeParse, string } from 'valibot';
 
 import { MAX_PASSWORD_LENGTH, MAX_ROOM_NAME_LENGTH } from '../../../../contracts/protocol.js';
 import type { CreateRoomResponse, RoomListResponse, RoomResponse } from '../../../../contracts/protocol.js';
@@ -23,6 +23,7 @@ export const ROOM_KEY = /^[0-9a-f]{32}$/;
 const BASE62 = '0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ';
 
 const createSchema = object({
+  persistent: optional(boolean()),
   name: pipe(string(), minLength(1), maxLength(MAX_ROOM_NAME_LENGTH)),
   password: nullish(pipe(string(), maxLength(MAX_PASSWORD_LENGTH))),
 });
@@ -84,7 +85,8 @@ roomRoutes.post('/', async (c) => {
   const roomKey = randomRoomKey();
   const roomId = randomRoomId();
   const { name } = parsed.output;
-  await backend.rooms.create({
+  const init = {
+    persistent: parsed.output.persistent,
     roomKey,
     roomId,
     name,
@@ -92,7 +94,15 @@ roomRoutes.post('/', async (c) => {
     creatorUserId: claims.uid,
     host: new URL(c.req.url).host,
     creator: { accountKey: claims.sub, address: backend.addressOf(c.req.raw) },
-  });
+  };
+  if (init.persistent) {
+    if (!backend.persistent || config.roomStorageLimitBytes === null) return fail(c, 409, 'persistent-unavailable');
+    const account = await backend.account(claims.sub).account();
+    if (account?.userId !== claims.uid) return fail(c, 401, 'login-required');
+    if (!(await backend.persistent.create(init))) return fail(c, 409, 'owned-room-limit');
+  } else {
+    await backend.rooms.create(init);
+  }
   note(c, { kind: 'room', accountKey: claims.sub, name: claims.name, roomKey, detail: name });
   return c.json<CreateRoomResponse>({ roomKey, roomId }, 201);
 });

@@ -8,7 +8,16 @@ import { onError } from '../../src/core/http/errors.js';
 import { serverRoutes } from '../../src/core/http/routes/index.js';
 import { noModeration } from '../../src/core/moderation/activity.js';
 import { BanList, NO_PAUSE } from '../../src/core/moderation/bans.js';
-import { ORIGIN, PNG_HEAD, ROOM_KEY, SESSION_SECRET, assetTokenFor, fileOf, sha256Hex } from './helpers.js';
+import {
+  ORIGIN,
+  PNG_HEAD,
+  ROOM_KEY,
+  SESSION_SECRET,
+  accessTokenFor,
+  assetTokenFor,
+  fileOf,
+  sha256Hex,
+} from './helpers.js';
 
 // The routes and the small pieces they use. Checks, with a fake room server, what is hard to bring
 // about from the room server.
@@ -190,5 +199,38 @@ describe('taking an asset out', () => {
     expect(res.status).toBe(429);
     expect(await res.json()).toEqual({ error: 'rate-limited' });
     expect(discard).not.toHaveBeenCalled();
+  });
+});
+
+describe('persistent room API', () => {
+  it('requires capability, storage limit and a live account, and enforces the owner quota', async () => {
+    const account = vi.fn(async () => ({ userId: 'uploader', name: 'owner', avatarUrl: null }));
+    const create = vi.fn(async () => true);
+    const hasRooms = vi.fn(async () => true);
+    const backend = {
+      addressOf: () => '192.0.2.1',
+      limit: async () => true,
+      moderation: noModeration,
+      account: () => ({ account }),
+      persistent: { create, hasRooms },
+    } as unknown as ServerBackend;
+    const request = () =>
+      new Request('https://backend.example/v1/rooms', {
+        method: 'POST',
+        headers: { Origin: ORIGIN, Authorization: `Bearer ${accessTokenFor()}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name: 'saved', persistent: true }),
+      });
+    expect((await appOf({ ...backend, persistent: undefined }, 100).fetch(request())).status).toBe(409);
+    expect((await appOf(backend).fetch(request())).status).toBe(409);
+    account.mockResolvedValueOnce(null as never);
+    expect((await appOf(backend, 100).fetch(request())).status).toBe(401);
+    create.mockResolvedValueOnce(false);
+    expect((await appOf(backend, 100).fetch(request())).status).toBe(409);
+    expect((await appOf(backend, 100).fetch(request())).status).toBe(201);
+    const deletion = new Request('https://backend.example/v1/account', {
+      method: 'DELETE',
+      headers: { Origin: ORIGIN, Authorization: `Bearer ${accessTokenFor()}` },
+    });
+    expect((await appOf(backend).fetch(deletion)).status).toBe(409);
   });
 });

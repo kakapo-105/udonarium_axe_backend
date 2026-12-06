@@ -190,6 +190,7 @@ accountRoutes.delete(
   withLogin(async (c, login) => {
     const claims = bearerOf(c, login);
     if (!claims) return fail(c, 401, 'login-required');
+    if (await c.var.backend.persistent?.hasRooms(claims.uid)) return fail(c, 409, 'owned-rooms-exist');
     // A token of the old account cannot delete the account made again.
     if (!(await c.var.backend.account(claims.sub).erase(claims.uid))) return fail(c, 404, 'not-found');
     return c.body(null, 204);

@@ -7,6 +7,9 @@ import { ConfigError } from '../config/login.js';
  * docs/reference/server-api.md.
  */
 export type ErrorCode =
+  | 'persistent-unavailable'
+  | 'owned-room-limit'
+  | 'owned-rooms-exist'
   | 'invalid-id'
   | 'invalid-request'
   | 'invalid-grant'

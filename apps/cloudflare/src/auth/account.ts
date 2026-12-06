@@ -1,4 +1,6 @@
 import { DurableObject } from 'cloudflare:workers';
+import type { RoomInit } from '../core/http/backend';
+import { LOBBY_NAME } from '../rooms/lobby';
 
 import { ACCOUNT_USER_ID_PREFIX } from '../../contracts/protocol';
 import type { Account } from '../../contracts/protocol';
@@ -156,10 +158,32 @@ export class AccountDurableObject extends DurableObject<Env> {
    * by logging in after a deletion), nothing is deleted and it returns false.
    */
   async erase(userId: string): Promise<boolean> {
-    if (this.account()?.userId !== userId) return false;
-    await this.ctx.storage.deleteAll();
-    this.migrate();
-    return true;
+    return this.ctx.blockConcurrencyWhile(async () => {
+      if (this.account()?.userId !== userId) return false;
+      if (await this.env.LOBBY.getByName(LOBBY_NAME).hasRooms(userId)) return false;
+      await this.ctx.storage.deleteAll();
+      this.migrate();
+      return true;
+    });
+  }
+
+  /** Serializes creation with account erasure, so an owner cannot disappear during creation. */
+  async createOwnedRoom(init: RoomInit): Promise<boolean> {
+    const result = await this.ctx.blockConcurrencyWhile(async (): Promise<{ made: boolean; error?: unknown }> => {
+      if (this.account()?.userId !== init.creatorUserId) return { made: false };
+      const lobby = this.env.LOBBY.getByName(LOBBY_NAME);
+      if (!(await lobby.reserve(init))) return { made: false };
+      try {
+        await this.env.ROOMS.getByName(init.roomKey).create(init);
+        return { made: true };
+      } catch (error) {
+        await this.env.ROOMS.getByName(init.roomKey).deleteRoom(null);
+        await lobby.remove(init.roomKey);
+        return { made: false, error };
+      }
+    });
+    if (result.error) throw result.error;
+    return result.made;
   }
 
   /** hash is the SHA-256 of token.secret (base64url). */

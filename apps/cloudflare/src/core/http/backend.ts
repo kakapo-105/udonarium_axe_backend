@@ -35,6 +35,7 @@ export interface RoomCreator {
 
 /** What is handed over to make a room. */
 export interface RoomInit {
+  persistent?: boolean;
   roomKey: string;
   roomId: string;
   name: string;
@@ -195,6 +196,11 @@ export interface ServerBackend {
     seats(roomKey: string): Promise<Seat[]>;
     /** Closes the connections in the room that the ban covers. */
     expel(roomKey: string, ban: Ban): Promise<void>;
+  };
+  /** Optional persistent-room support. Reservations enforce the owner quota atomically. */
+  persistent?: {
+    create(init: RoomInit & { creator: RoomCreator }): Promise<boolean>;
+    hasRooms(userId: string): Promise<boolean>;
   };
   account(accountKey: string): AccountPort;
   assets: AssetBackend;

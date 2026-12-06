@@ -84,7 +84,17 @@ export const cloudflareBackend = (env: Env, waitUntil: (work: Promise<unknown>) 
     },
     rooms: {
       create: (init) => room(init.roomKey).create(init),
-      remove: (roomKey, userId) => room(roomKey).deleteRoom(userId),
+      remove: async (roomKey, userId) => {
+        const result = await room(roomKey).deleteRoom(userId);
+        if (result === 'not-found') {
+          const listed = await lobby().find(roomKey, userId ?? undefined);
+          if (listed?.persistent && (userId === null || listed.owned)) {
+            await lobby().remove(roomKey);
+            return 'deleted';
+          }
+        }
+        return result;
+      },
       canUpload: (roomKey, userId) => room(roomKey).canUpload(userId),
       canDiscard: (roomKey, userId, assetId) => room(roomKey).canDiscard(userId, assetId),
       connect: (request, roomKey) => room(roomKey).fetch(request),
@@ -92,6 +102,10 @@ export const cloudflareBackend = (env: Env, waitUntil: (work: Promise<unknown>) 
       expel: async (roomKey, ban) => {
         await room(roomKey).expel(ban);
       },
+    },
+    persistent: {
+      create: (init) => env.ACCOUNTS.getByName(init.creator.accountKey).createOwnedRoom(init),
+      hasRooms: (userId) => lobby().hasRooms(userId),
     },
     account: (accountKey) => env.ACCOUNTS.getByName(accountKey),
     assets: r2Assets(env, waitUntil, limit),

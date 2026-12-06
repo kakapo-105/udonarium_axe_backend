@@ -61,7 +61,8 @@ export class RoomDurableObject extends DurableObject<Env> implements RoomHost<We
   async create(init: RoomInit): Promise<void> {
     const password = init.password ? hashPassword(init.password) : null;
     const sql = this.ctx.storage.sql;
-    sql.exec(`CREATE TABLE IF NOT EXISTS room (
+    this.ctx.storage.transactionSync(() => {
+      sql.exec(`CREATE TABLE IF NOT EXISTS room (
       id INTEGER PRIMARY KEY CHECK (id = 1),
       room_key TEXT NOT NULL,
       room_id TEXT NOT NULL,
@@ -72,28 +73,33 @@ export class RoomDurableObject extends DurableObject<Env> implements RoomHost<We
       created_at INTEGER NOT NULL,
       emptied_at INTEGER
     )`);
-    // The role of each person who logged in. Whoever made the room becomes a GM.
-    sql.exec(`CREATE TABLE IF NOT EXISTS seats (
+      // The role of each person who logged in. Whoever made the room becomes a GM.
+      sql.exec(`CREATE TABLE IF NOT EXISTS seats (
       user_id TEXT PRIMARY KEY,
       role TEXT NOT NULL
     )`);
-    migrate(sql);
-    sql.exec(`INSERT INTO seats (user_id, role) VALUES (?, 'gm')`, init.creatorUserId);
-    sql.exec(
-      `INSERT INTO room
+      if (init.persistent) {
+        sql.exec('CREATE TABLE ownership (user_id TEXT NOT NULL)');
+        sql.exec('INSERT INTO ownership VALUES (?)', init.creatorUserId);
+      }
+      migrate(sql);
+      sql.exec(`INSERT INTO seats (user_id, role) VALUES (?, 'gm')`, init.creatorUserId);
+      sql.exec(
+        `INSERT INTO room
          (id, room_key, room_id, name, password_salt, password_hash, host, created_at, emptied_at)
        VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      init.roomKey,
-      init.roomId,
-      init.name,
-      password?.salt ?? null,
-      password?.hash ?? null,
-      init.host,
-      Date.now(),
-      Date.now()
-    );
+        init.roomKey,
+        init.roomId,
+        init.name,
+        password?.salt ?? null,
+        password?.hash ?? null,
+        init.host,
+        Date.now(),
+        Date.now()
+      );
+    });
     // When nobody comes in, the room goes after the retention period, as when everyone in it has left.
-    await this.ctx.storage.setAlarm(Date.now() + this.retentionMs());
+    if (!init.persistent) await this.ctx.storage.setAlarm(Date.now() + this.retentionMs());
     await this.lobby().register(
       {
         roomKey: init.roomKey,
@@ -116,7 +122,9 @@ export class RoomDurableObject extends DurableObject<Env> implements RoomHost<We
   async deleteRoom(userId: string | null): Promise<'deleted' | 'not-found' | 'not-game-master'> {
     const room = this.roomRow();
     if (!room || this.deleting) return 'not-found';
-    if (userId !== null && this.roles.roleOf(userId) !== 'gm') return 'not-game-master';
+    const owner = this.owner();
+    if (userId !== null && (owner !== null ? owner !== userId : this.roles.roleOf(userId) !== 'gm'))
+      return 'not-game-master';
 
     this.record('delete', userId === null ? 'operator' : 'gm', this.engine.seats().length);
     this.engine.closeAll();
@@ -267,6 +275,10 @@ export class RoomDurableObject extends DurableObject<Env> implements RoomHost<We
     if (room && room.emptied_at === null) {
       this.emptied();
       this.lobbyChanged(room.room_key);
+      return;
+    }
+    if (room && this.owner() !== null) {
+      await this.ctx.storage.deleteAlarm();
       return;
     }
     await this.wipe(room?.room_key ?? null);
@@ -438,7 +450,8 @@ export class RoomDurableObject extends DurableObject<Env> implements RoomHost<We
   /** Everyone has gone. The retention period is counted from here. */
   emptied(): void {
     this.ctx.storage.sql.exec('UPDATE room SET emptied_at = ?', Date.now());
-    void this.ctx.storage.setAlarm(Date.now() + this.retentionMs());
+    if (this.owner() === null) void this.ctx.storage.setAlarm(Date.now() + this.retentionMs());
+    else void this.ctx.storage.deleteAlarm();
   }
 
   /**
@@ -504,6 +517,13 @@ export class RoomDurableObject extends DurableObject<Env> implements RoomHost<We
     return sql
       .exec<RoomRow>('SELECT room_key, room_id, name, password_salt, password_hash, host, emptied_at FROM room')
       .one();
+  }
+
+  private owner(): string | null {
+    const sql = this.ctx.storage.sql;
+    if (sql.exec("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'ownership'").toArray().length === 0)
+      return null;
+    return sql.exec<{ user_id: string }>('SELECT user_id FROM ownership').one().user_id;
   }
 
   private retentionMs(): number {

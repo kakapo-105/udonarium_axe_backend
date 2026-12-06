@@ -2,7 +2,7 @@ import { DurableObject } from 'cloudflare:workers';
 
 import type { RoomSummary } from '../../contracts/protocol';
 import { MAX_ADMIN_ROOMS } from '../core/http/backend';
-import type { AdminRoom, RoomCreator } from '../core/http/backend';
+import type { AdminRoom, RoomCreator, RoomInit } from '../core/http/backend';
 
 /** The name of the Durable Object that holds the room list. There is only one for each Worker. */
 export const LOBBY_NAME = 'lobby';
@@ -10,20 +10,28 @@ export const LOBBY_NAME = 'lobby';
 /** The limit on how many rooms the list returns. When there are more, the newest are returned. */
 const MAX_LISTED_ROOMS = 1000;
 
+/** How many persistent rooms one account may own. */
+const MAX_OWNED_ROOMS = 10;
+
 /** The columns for the list and for a lookup by key. The first ? is the user id checked for being a GM. */
 const SUMMARY_COLUMNS = `SELECT room_key, room_id, name, has_password, members,
+       (SELECT user_id FROM owners WHERE owners.room_key = rooms.room_key) AS owner_id,
        EXISTS (SELECT 1 FROM game_masters
                WHERE game_masters.room_key = rooms.room_key AND user_id = ?) AS game_master
      FROM rooms`;
 
 /** Turns a row of the list into a room summary. */
-const summaryOf = (row: RoomRow): RoomSummary => ({
+const summaryOf = (row: RoomRow, userId?: string): RoomSummary => ({
   roomKey: row.room_key,
   roomId: row.room_id,
   name: row.name,
   hasPassword: row.has_password === 1,
   members: row.members,
-  ...(row.game_master === 1 ? { deletable: true } : {}),
+  ...(row.owner_id !== null
+    ? { persistent: true, ...(row.owner_id === userId ? { owned: true, deletable: true } : {}) }
+    : row.game_master === 1
+      ? { deletable: true }
+      : {}),
 });
 
 /** How many values one statement can bind. The SQLite of Durable Objects allows up to 100. */
@@ -36,6 +44,7 @@ interface RoomRow extends Record<string, SqlStorageValue> {
   has_password: number;
   members: number;
   game_master: number;
+  owner_id: string | null;
 }
 
 interface AdminRoomRow extends Record<string, SqlStorageValue> {
@@ -57,6 +66,8 @@ interface AdminRoomRow extends Record<string, SqlStorageValue> {
 export class LobbyDurableObject extends DurableObject<Env> {
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
+    ctx.storage.sql.exec('CREATE TABLE IF NOT EXISTS owners (room_key TEXT PRIMARY KEY, user_id TEXT NOT NULL)');
+    ctx.storage.sql.exec('CREATE INDEX IF NOT EXISTS owners_by_user ON owners(user_id)');
     ctx.storage.sql.exec(`CREATE TABLE IF NOT EXISTS rooms (
       room_key TEXT PRIMARY KEY,
       room_id TEXT NOT NULL,
@@ -78,6 +89,31 @@ export class LobbyDurableObject extends DurableObject<Env> {
       account_key TEXT NOT NULL,
       address TEXT NOT NULL
     )`);
+  }
+
+  /** Reserves one of the owner's slots before the room is made; the caller removes it again when making fails. */
+  reserve(init: RoomInit): boolean {
+    const sql = this.ctx.storage.sql;
+    const count = sql
+      .exec<{ n: number }>('SELECT COUNT(*) AS n FROM owners WHERE user_id = ?', init.creatorUserId)
+      .one().n;
+    if (count >= MAX_OWNED_ROOMS) return false;
+    sql.exec('INSERT INTO owners (room_key, user_id) VALUES (?, ?)', init.roomKey, init.creatorUserId);
+    this.register(
+      {
+        roomKey: init.roomKey,
+        roomId: init.roomId,
+        name: init.name,
+        hasPassword: init.password.length > 0,
+        members: 0,
+      },
+      init.creator
+    );
+    return true;
+  }
+
+  hasRooms(userId: string): boolean {
+    return this.ctx.storage.sql.exec('SELECT 1 FROM owners WHERE user_id = ? LIMIT 1', userId).toArray().length > 0;
   }
 
   register(room: RoomSummary, creator?: RoomCreator): void {
@@ -140,6 +176,7 @@ export class LobbyDurableObject extends DurableObject<Env> {
     this.ctx.storage.sql.exec('DELETE FROM rooms WHERE room_key = ?', roomKey);
     this.ctx.storage.sql.exec('DELETE FROM game_masters WHERE room_key = ?', roomKey);
     this.ctx.storage.sql.exec('DELETE FROM creators WHERE room_key = ?', roomKey);
+    this.ctx.storage.sql.exec('DELETE FROM owners WHERE room_key = ?', roomKey);
   }
 
   /** The rooms for the operator, newest first, up to MAX_ADMIN_ROOMS, with who made them. */
@@ -198,20 +235,25 @@ export class LobbyDurableObject extends DurableObject<Env> {
   list(userId?: string): RoomSummary[] {
     const sql = this.ctx.storage.sql;
     const newest = sql
-      .exec<RoomRow>(`${SUMMARY_COLUMNS} ORDER BY created_at DESC, room_key LIMIT ?`, userId ?? '', MAX_LISTED_ROOMS)
+      .exec<RoomRow>(
+        `${SUMMARY_COLUMNS} WHERE room_key NOT IN (SELECT room_key FROM owners) ORDER BY created_at DESC, room_key LIMIT ?`,
+        userId ?? '',
+        MAX_LISTED_ROOMS
+      )
       .toArray();
     const listed = new Set(newest.map((row) => row.room_key));
     const mine = userId
       ? sql
           .exec<RoomRow>(
-            `${SUMMARY_COLUMNS} WHERE room_key IN (SELECT room_key FROM game_masters WHERE user_id = ?)`,
+            `${SUMMARY_COLUMNS} WHERE room_key IN (SELECT room_key FROM game_masters WHERE user_id = ?) AND room_key NOT IN (SELECT room_key FROM owners) OR room_key IN (SELECT room_key FROM owners WHERE user_id = ?)`,
+            userId,
             userId,
             userId
           )
           .toArray()
           .filter((row) => !listed.has(row.room_key))
       : [];
-    return [...newest, ...mine].map(summaryOf);
+    return [...newest, ...mine].map((row) => summaryOf(row, userId));
   }
 
   /**
@@ -222,6 +264,6 @@ export class LobbyDurableObject extends DurableObject<Env> {
     const [row] = this.ctx.storage.sql
       .exec<RoomRow>(`${SUMMARY_COLUMNS} WHERE room_key = ?`, userId ?? '', roomKey)
       .toArray();
-    return row ? summaryOf(row) : null;
+    return row ? summaryOf(row, userId) : null;
   }
 }
