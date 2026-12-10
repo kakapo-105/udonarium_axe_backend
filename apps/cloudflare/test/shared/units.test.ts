@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
+import { PROTOCOL_VERSION } from '../../contracts/protocol.js';
 import { assetHeaders } from '../../src/core/assets/headers.js';
 import { roomKeyOf } from '../../src/core/assets/keys.js';
 import { assetNameOf } from '../../src/core/assets/names.js';
@@ -66,7 +67,7 @@ describe('refusalFrame', () => {
     expect(decodeFrame(refusalFrame('room-not-found'))).toEqual({
       type: 'error',
       code: 'room-not-found',
-      protocolVersion: 7,
+      protocolVersion: PROTOCOL_VERSION,
     });
   });
 });

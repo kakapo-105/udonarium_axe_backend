@@ -1,7 +1,7 @@
 # Stays on PHP 8.5 while CI checks 8.6 without PHP-CS-Fixer and coverage: pcov has no release that
 # builds on 8.6, PHP-CS-Fixer refuses PHP newer than 8.5, and the 8.6 image has neither pecl (pcov would
 # come through PIE) nor mbstring (PHPUnit needs it).
-FROM php:8.5.12-apache
+FROM php:8.5.13-apache
 
 # Enables mod_rewrite.
 RUN a2enmod rewrite

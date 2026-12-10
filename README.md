@@ -13,7 +13,7 @@
 | ディレクトリ                       | 内容                                                                             | 動かす場所                                         |
 | ---------------------------------- | -------------------------------------------------------------------------------- | -------------------------------------------------- |
 | [apps/php](apps/php)               | SkyWayの認証トークンを発行するPHP実装                                            | レンタルサーバー（Apache＋PHP 8.3〜）              |
-| [apps/vercel](apps/vercel)         | 同じトークン発行をHonoで書いたもの。Cloudflare版と同じ部屋のサーバーも受け持てる | Vercel Functions（Node.js 24）＋Redis＋Vercel Blob |
+| [apps/vercel](apps/vercel)         | 同じトークン発行をHonoで書いたもの。Cloudflare版と同じ部屋のサーバーも受け持てる | Vercel Functions（Node.js 26）＋Redis＋Vercel Blob |
 | [apps/cloudflare](apps/cloudflare) | SkyWayを使わない部屋のサーバー。画像と音声は部屋の中に置く                       | Cloudflare Workers＋R2＋Durable Objects            |
 
 ## セルフホスト

@@ -16,7 +16,8 @@ export const PARK_MS = 15_000;
 
 /**
  * How long a relayed socket's pings wait between going on to the owner (milliseconds). Axe pings
- * every 25 seconds; one sent sooner goes unanswered rather than costing the relay a round trip.
+ * every 15 seconds (the protocol asks for one at least every 25); one sent sooner goes unanswered
+ * rather than costing the relay a round trip.
  */
 export const RELAYED_PING_GAP_MS = 5_000;
 

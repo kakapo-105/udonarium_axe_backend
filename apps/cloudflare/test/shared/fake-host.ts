@@ -218,10 +218,10 @@ export class FakeHost implements RoomHost<FakeConn> {
     return conn;
   }
 
-  /** Connects, and comes in as `user-<peerId>`, logged in. */
-  join(peerId: string, role: PeerRole = 'pl'): FakeConn {
+  /** Connects, and comes in as `user-<peerId>` (or the user id given), logged in. */
+  join(peerId: string, role: PeerRole = 'pl', userId = `user-${peerId}`): FakeConn {
     const conn = this.connect();
-    this.hello(conn, peerId, role);
+    this.hello(conn, peerId, role, userId);
     return conn;
   }
 
@@ -230,9 +230,8 @@ export class FakeHost implements RoomHost<FakeConn> {
     this.engine.receive(conn, encode({ type: 'auth', accessToken: tokenOf(peerId) }));
   }
 
-  /** Sends hello as `user-<peerId>`, logged in. */
-  hello(conn: FakeConn, peerId: string, role: PeerRole = 'pl'): void {
-    const userId = `user-${peerId}`;
+  /** Sends hello as `user-<peerId>` (or the user id given), logged in. */
+  hello(conn: FakeConn, peerId: string, role: PeerRole = 'pl', userId = `user-${peerId}`): void {
     this.roleMap.set(userId, role);
     this.engine.receive(
       conn,
@@ -241,7 +240,7 @@ export class FakeHost implements RoomHost<FakeConn> {
         protocolVersion: PROTOCOL_VERSION,
         peerId,
         userId,
-        accessToken: tokenOf(peerId),
+        accessToken: tokenOf(peerId, userId),
       })
     );
   }
@@ -252,10 +251,10 @@ export class FakeHost implements RoomHost<FakeConn> {
   }
 }
 
-/** An access token for `user-<peerId>`, good for ACCESS_TOKEN_SECONDS from now. */
-const tokenOf = (peerId: string) =>
+/** An access token for `user-<peerId>` (or the user id given), good for ACCESS_TOKEN_SECONDS from now. */
+const tokenOf = (peerId: string, userId = `user-${peerId}`) =>
   signToken<'access'>(
-    { aud: 'access', sub: `discord:${peerId}`, uid: `user-${peerId}`, name: peerId },
+    { aud: 'access', sub: `discord:${peerId}`, uid: userId, name: peerId },
     ACCESS_TOKEN_SECONDS,
     SECRET
   );

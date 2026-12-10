@@ -754,7 +754,13 @@ describe('whispers and secrets', () => {
     t.alice.emit([update(line('w2', { from: 'user-alice', to: 'user-bob' }))]);
     await t.bob.events();
 
-    const reaction = contextOf('r1', 1, 0.5, { messageIdentifier: 'w2', stamps: 'ok' }, 'chat-reaction');
+    const reaction = contextOf(
+      'r1',
+      1,
+      0.5,
+      { messageIdentifier: 'w2', userId: 'user-bob', stamps: 'ok' },
+      'chat-reaction'
+    );
     t.bob.emit([update(reaction)]);
     expect(ids(await t.alice.events())).toEqual([['UPDATE_GAME_OBJECT', 'r1']]);
     await t.carol.expectQuiet();

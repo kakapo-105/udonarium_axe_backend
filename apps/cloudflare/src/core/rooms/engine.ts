@@ -8,11 +8,14 @@ import {
   AUTHORITY_ONLY_EVENTS,
   AUTHORITY_PEER_ID,
   AuthorityEvent,
+  CARD_STACK_ALIAS,
   CATALOG_BATCH,
   CHAT_MESSAGE_ALIAS,
+  CHAT_REACTION_ALIAS,
   CHAT_TAB_ALIAS,
   CHAT_TAB_LIST_IDENTIFIER,
   CLOSE_CODE,
+  CONFIG_IDENTIFIER,
   DICE_BOT_SENDER,
   MAX_MEMBERS,
   MAX_ROLL_ALIKE,
@@ -83,30 +86,49 @@ import { attributesOf, withAttributes } from './objects.js';
 import { verifyPassword } from './password.js';
 import {
   GAME_MASTER_KINDS,
-  RESERVED_USER_IDS,
   ROLLED_ATTRIBUTES,
   ROLLED_GM_ATTRIBUTES,
   ROLLED_PLACE,
   fitsIndex,
   fromAuthority,
+  holdsPlayLimits,
   indexFraction,
   isDisclosureOf,
   isHello,
+  isReservedUserId,
   isSamePerson,
+  keepPlayLimits,
   mayChangeView,
   mayClaimPeerId,
+  mayRehold,
+  mayRemovePiece,
   memberOf,
   movesTab,
   neutralRollAttributes,
   notLongAgo,
+  onlyTakesStamps,
+  ownsReaction,
+  playLimitsOf,
+  reactorOf,
+  stampsWithin,
 } from './rules.js';
-import { MAX_DEPTH, delivered, describe, looser, maskedMinor, unmasked, viewFor, viewKind } from './visibility.js';
+import type { PlayLimits } from './rules.js';
+import {
+  MAX_DEPTH,
+  concealedOnPath,
+  delivered,
+  describe,
+  keeperOf,
+  looser,
+  maskedMinor,
+  unmasked,
+  unshelled,
+  viewFor,
+  viewKind,
+} from './visibility.js';
 import type { Lookup, ViewKind, Viewer } from './visibility.js';
 
 type Reply = (eventName: string, data: unknown) => void;
-
-/** The alias of a deck, whose cards keep their faces from everyone. */
-const CARD_STACK_ALIAS = 'card-stack';
 
 /** What the deck check reads of an index row: what the object is, where it sits and how it is seen. */
 type DeckRow = Pick<StoredEntry, 'alias' | 'parent' | 'view'>;
@@ -209,7 +231,15 @@ export class RoomEngine<C extends object> {
    */
   private pendingWriters = new Map<string, string>();
 
+  /** The room settings in Config, read when first needed and again each time Config is written. */
+  private limits: PlayLimits | null = null;
+
   constructor(private readonly host: RoomHost<C>) {}
+
+  private get playLimits(): PlayLimits {
+    this.limits ??= playLimitsOf(this.store.get(CONFIG_IDENTIFIER));
+    return this.limits;
+  }
 
   private get store(): RoomStore {
     return this.host.store();
@@ -545,8 +575,8 @@ export class RoomEngine<C extends object> {
     }
     // The names used as the sender of messages (the dice bot and others) may not be claimed. Such a
     // seat would be taken for the sender of the messages the server rolled, and see secrets and
-    // whispers.
-    if (RESERVED_USER_IDS.has(hello.userId)) return this.refuse(conn, 'bad-message');
+    // whispers. Nor may one that looks like a character's hand, which would see the cards in it.
+    if (isReservedUserId(hello.userId)) return this.refuse(conn, 'bad-message');
     // Nobody may claim someone else's peer id. If they could, they could take the seat while that
     // person was away and lock them out when they came back.
     if (!mayClaimPeerId(hello.userId, hello.peerId)) return this.refuse(conn, 'bad-message');
@@ -996,10 +1026,14 @@ export class RoomEngine<C extends object> {
     const seen = this.kindOf(identifier, seat);
     if (seen === 'hidden') return reply(AuthorityEvent.WITHDRAW, { identifier });
     if (seen === 'masked') context = unmasked(context, this.store.get(identifier) as ObjectContext);
+    if (seen === 'shell') context = unshelled(context, this.store.get(identifier) as ObjectContext);
+    // The masked form and the shell are held at a version lower than the real one.
+    const partial = seen === 'masked' || seen === 'shell';
     if (
       existing &&
       seat.role !== 'gm' &&
-      (!mayChangeView(existing.view, describe(context).view, seat) ||
+      (!mayChangeView(existing.view, describe(context).view, seat, this.store.lookup) ||
+        !this.mayRehold(existing, context, seat) ||
         this.uncovers(context, existing, seat) ||
         this.peeksIntoDeck(context, existing) ||
         movesTab(existing, context))
@@ -1011,7 +1045,7 @@ export class RoomEngine<C extends object> {
     let owner: string | null = null;
     // Someone who holds the masked form keeps the masked form (the masked version) after the write is
     // taken, so that when it comes into view the difference in version gets it fetched again.
-    let corrected = seen === 'masked';
+    let corrected = partial;
     if (aliasName === PEER_CURSOR_ALIAS) {
       // Only the person a cursor belongs to can write it. Writing someone else's user id into one
       // would turn the whispers and dealt cards meant for that person toward the writer.
@@ -1030,6 +1064,18 @@ export class RoomEngine<C extends object> {
       }
     } else if (seat.role === 'guest' && !this.guestMayWrite(context, seat)) {
       return this.refuseWrite(identifier, seat, reply);
+    } else if (
+      aliasName === CHAT_REACTION_ALIAS &&
+      seat.role !== 'gm' &&
+      !ownsReaction(this.store.get(identifier), context, seat.userId)
+    ) {
+      // Only the GM writes a record of someone else's stamps.
+      return this.refuseWrite(identifier, seat, reply);
+    }
+    if (identifier === CONFIG_IDENTIFIER && seat.role !== 'gm') {
+      const kept = keepPlayLimits(context, this.store.get(identifier));
+      corrected ||= kept !== context;
+      context = kept;
     }
     if (aliasName === CHAT_MESSAGE_ALIAS) {
       const kept = this.keepRolledFields(context, seat);
@@ -1047,11 +1093,11 @@ export class RoomEngine<C extends object> {
       // What has no view yet (its parent has not come) cannot have its contents sent back, so it is
       // taken back from the sender.
       if (!view) return this.refuseWrite(identifier, seat, reply);
-      // The masked form carries a version lower than the real one, so it can be lower than the
-      // sender's. An UPDATE would then be thrown away and the losing change would stay on that
+      // The masked form and the shell carry a version lower than the real one, so it can be lower
+      // than the sender's. An UPDATE would then be thrown away and the losing change would stay on that
       // person's screen alone, so it is made to replace whatever the version.
-      reply(seen === 'masked' ? AuthorityEvent.AUTHORITATIVE : SyncEvent.UPDATE, view);
-      if (seen === 'masked') this.noteHandedBack(seat.peerId, identifier);
+      reply(partial ? AuthorityEvent.AUTHORITATIVE : SyncEvent.UPDATE, view);
+      if (partial) this.noteHandedBack(seat.peerId, identifier);
     } else if (verdict === 'deleted') {
       reply(SyncEvent.DELETE, { aliasName, identifier });
     } else if (verdict === 'accept') {
@@ -1059,6 +1105,8 @@ export class RoomEngine<C extends object> {
       if (owner !== null && !existing) this.dropCursors(this.store.removeOwnedBy(seat.peerId), sender);
       const before = this.store.lookup(identifier);
       this.store.put(context, owner);
+      // The settings are read again from the Config just written.
+      if (identifier === CONFIG_IDENTIFIER) this.limits = null;
       const mine = this.kindOf(identifier, seat);
       if (mine === 'pending') this.pendingWriters.set(identifier, seat.peerId);
       else this.pendingWriters.delete(identifier);
@@ -1101,7 +1149,9 @@ export class RoomEngine<C extends object> {
     if (entry?.view?.kind !== 'card') return [];
     let holder = lookup(entry.parent);
     for (let depth = 0; holder && depth < MAX_DEPTH; depth++) {
-      if (holder.alias === CARD_STACK_ALIAS) return [entry.view.owner, entry.view.hand].filter((seer) => seer !== '');
+      if (holder.alias === CARD_STACK_ALIAS) {
+        return [entry.view.owner, keeperOf(entry.view, lookup)].filter((seer) => seer !== '');
+      }
       holder = lookup(holder.parent);
     }
     return [];
@@ -1130,9 +1180,25 @@ export class RoomEngine<C extends object> {
     // Under a parent not there yet, how it will look once the parent comes is unknown. It is compared
     // as the case that shows the most.
     const eventual = (kind: ViewKind): ViewKind => (kind === 'pending' ? 'full' : kind);
-    return [identifier, ...this.store.dependentsOf(identifier)].some((other) =>
-      looser(eventual(this.kindOf(other, seat, after)), eventual(this.kindOf(other, seat)))
+    const shows = (other: string, concealment: boolean) =>
+      looser(
+        eventual(viewKind(other, seat, after, concealment)),
+        eventual(viewKind(other, seat, this.store.lookup, concealment))
+      );
+    // Anyone may take something out of a stash, as a switch a player presses does. That shows it to
+    // all, so it is let through where nothing over it stays concealed and only the concealing changes.
+    return [identifier, ...this.store.dependentsOf(identifier)].some(
+      (other) => shows(other, true) && (concealedOnPath(other, after) || shows(other, false))
     );
+  }
+
+  /**
+   * Whether the write keeps to how a player held to their own pieces (_plOwnPiecesOnly) may change a
+   * character's owner and isNpc. Anyone else, and any other write, keeps to it.
+   */
+  private mayRehold(existing: StoredEntry, context: ObjectContext, seat: Seat): boolean {
+    if (seat.role !== 'pl' || existing.view?.kind !== 'piece' || !this.playLimits.ownPiecesOnly) return true;
+    return mayRehold(existing.view, describe(context).view as typeof existing.view, seat.userId);
   }
 
   /**
@@ -1155,7 +1221,10 @@ export class RoomEngine<C extends object> {
     for (const { conn, seat: other } of this.seats(sender)) {
       const then = before ? this.kindOf(identifier, other, was) : 'hidden';
       const now = this.kindOf(identifier, other);
-      if (delivered(now)) {
+      // Coming to hold the shell, or to hold more than it, replaces what that seat holds whatever the
+      // versions, so that nothing of what was concealed is left there.
+      if (then !== now && (now === 'shell' || then === 'shell')) this.resend(conn, identifier, then, now, push);
+      else if (delivered(now)) {
         push(conn, {
           eventName: SyncEvent.UPDATE,
           data: viewFor(context, now),
@@ -1239,9 +1308,10 @@ export class RoomEngine<C extends object> {
   /**
    * What a guest may write: new messages in tabs where guests may speak too (guestCanSpeak), and
    * rewrites of its own messages. Some messages, such as roll results, have a from that is not the
-   * writer, so a new message may have any from.
+   * writer, so a new message may have any from. Of reactions, its own record, as guestMayReact says.
    */
   private guestMayWrite(context: ObjectContext, seat: Seat): boolean {
+    if (context.aliasName === CHAT_REACTION_ALIAS) return this.guestMayReact(context, seat);
     if (context.aliasName !== CHAT_MESSAGE_ALIAS) return false;
     const tab = this.store.get(String(context.syncData.parentIdentifier));
     if (tab?.aliasName !== CHAT_TAB_ALIAS || attributesOf(tab).guestCanSpeak !== true) return false;
@@ -1249,6 +1319,29 @@ export class RoomEngine<C extends object> {
     if (stored === null) return true;
     const { from, originFrom } = attributesOf(stored);
     return from === seat.userId || originFrom === seat.userId;
+  }
+
+  /**
+   * Whether a guest may write the record of its stamps on a line. While guests may react
+   * (_guestReactions), it may make or rewrite its own for a line that reaches it, one for each line,
+   * with stamps within MAX_REACTION_STAMPS and MAX_REACTION_STAMP_LENGTH. Otherwise it may only take
+   * stamps off its own.
+   */
+  private guestMayReact(context: ObjectContext, seat: Seat): boolean {
+    const stored = this.store.get(context.identifier);
+    if (!ownsReaction(stored, context, seat.userId)) return false;
+    if (!this.playLimits.guestReactions) return stored !== null && onlyTakesStamps(stored, context);
+    const { message } = describe(context).view as { message: string };
+    return (
+      this.store.entryOf(message) !== null &&
+      delivered(this.kindOf(message, seat)) &&
+      stampsWithin(context) &&
+      !this.store
+        .followersOf(message)
+        .some(
+          (other) => other !== context.identifier && reactorOf(this.store.get(other) as ObjectContext) === seat.userId
+        )
+    );
   }
 
   /**
@@ -1487,8 +1580,11 @@ export class RoomEngine<C extends object> {
   }
 
   /**
-   * Applies a DELETE to the state. A guest can delete only its own cursor. Nothing may be deleted by
-   * someone who cannot see it, and the GM's scenes and scenario texts by nobody but the GM.
+   * Applies a DELETE to the state. A guest can delete only its own cursor and its own records of
+   * stamps, and nobody but the GM a record of someone else's. Nothing may be deleted by someone who
+   * cannot see it, and the GM's scenes and scenario texts by nobody but the GM. Config is the GM's to
+   * delete while it holds a setting only the GM may change, and with _plOwnPiecesOnly a player
+   * deletes only the characters mayRemovePiece lets them.
    *
    * The descendants of what is deleted are deleted with it. Descendants the sender could not see
    * (such as the face of a face-down card) are not on the sender's side, so no delete for them comes
@@ -1512,9 +1608,14 @@ export class RoomEngine<C extends object> {
     if (GAME_MASTER_KINDS.has(entry?.alias ?? aliasName ?? '') && seat.role !== 'gm')
       return this.refuseWrite(identifier, seat, reply);
     const owner = entry?.owner ?? null;
+    const reaction = entry?.alias === CHAT_REACTION_ALIAS;
+    const ownReaction = reaction && reactorOf(this.store.get(identifier) as ObjectContext) === seat.userId;
+    if (reaction && seat.role !== 'gm' && !ownReaction) return this.refuseWrite(identifier, seat, reply);
     // What is kept only while its person is there (a cursor) can be deleted only by that person.
-    if ((owner !== null || seat.role === 'guest') && owner !== seat.peerId)
+    if ((owner !== null || (seat.role === 'guest' && !ownReaction)) && owner !== seat.peerId)
       return this.refuseWrite(identifier, seat, reply);
+    const config = identifier === CONFIG_IDENTIFIER ? this.store.get(identifier) : null;
+    if (config && seat.role !== 'gm' && holdsPlayLimits(config)) return this.refuseWrite(identifier, seat, reply);
     const kept = this.keptFromDeleting.get(seat.peerId);
     // What cannot be seen has dropped out above, and what is left are descendants with all their
     // parents there, so they have reached the sender. Each delete of them keeps the rest for longer:
@@ -1526,9 +1627,10 @@ export class RoomEngine<C extends object> {
     }
     const doomed = [identifier, ...this.store.descendantsOf(identifier)];
     // Nobody but the GM may delete a result the server rolled, and the same goes for deleting the
-    // whole tab. It is gone from the sender's side already, so everything it can see is sent back.
-    // The lines inside, whose deletes come next, are also kept from being deleted for a while.
-    if (seat.role !== 'gm' && doomed.some((id) => this.isServerRoll(id))) {
+    // whole tab, nor may a player held to their own pieces delete another's. It is gone from the
+    // sender's side already, so everything it can see is sent back. What is inside, whose deletes
+    // come next, is also kept from being deleted for a while.
+    if (seat.role !== 'gm' && doomed.some((id) => this.isServerRoll(id) || this.keepsPiece(id, seat))) {
       for (const id of doomed) {
         if (delivered(this.kindOf(id, seat))) this.refuseWrite(id, seat, reply);
       }
@@ -1544,10 +1646,25 @@ export class RoomEngine<C extends object> {
     // could be deleted without a tombstone by passing it off as a cursor, and it would come back from
     // someone holding an old copy.
     const cursor = entry ? entry.alias === PEER_CURSOR_ALIAS : aliasName === PEER_CURSOR_ALIAS;
+    // The cards in the hands of the characters deleted are nobody's from now on, so their faces are
+    // taken back from whoever saw them as the characters' owner.
+    const pieces = doomed.filter((id) => this.store.entryOf(id)?.view?.kind === 'piece');
+    const was = new Map(pieces.map((id) => [id, this.store.entryOf(id)]));
+    const hands = pieces
+      .flatMap((id) => this.store.followersOf(id))
+      .flatMap((card) => [card, ...this.store.descendantsOf(card)])
+      .filter((id) => !doomed.includes(id));
     for (const id of doomed) {
       this.store.delete(id, !cursor);
       this.pendingWriters.delete(id);
     }
+    if (config) this.limits = null;
+    this.revisit(
+      hands,
+      this.seats(),
+      (id) => (was.has(id) ? (was.get(id) as StoredEntry) : this.store.lookup(id)),
+      push
+    );
     const handed = this.handedBackTo(seat.peerId);
     doomed.forEach((id, index) => {
       if (!handed?.ids.delete(id)) return;
@@ -1570,6 +1687,17 @@ export class RoomEngine<C extends object> {
   private isListedTab(identifier: string): boolean {
     const tab = this.store.entryOf(identifier);
     return tab?.alias === CHAT_TAB_ALIAS && tab.parent === CHAT_TAB_LIST_IDENTIFIER;
+  }
+
+  /** Whether the seat is a player held to their own pieces (_plOwnPiecesOnly), and that is a character it may not delete. */
+  private keepsPiece(identifier: string, seat: Seat): boolean {
+    const view = this.store.entryOf(identifier)?.view;
+    return (
+      seat.role === 'pl' &&
+      view?.kind === 'piece' &&
+      this.playLimits.ownPiecesOnly &&
+      !mayRemovePiece(view, seat.userId)
+    );
   }
 
   private isServerRoll(identifier: string): boolean {

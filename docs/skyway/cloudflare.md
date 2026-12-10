@@ -20,7 +20,7 @@ SkyWay版だけを置くときは、このページのとおり、手元からwr
 - 配信しているAxe（開いたときのURLが分かれば足ります）
 - メールアドレス（SkyWayとCloudflareのアカウントを作るため）
 - クレジットカードかPayPal（R2を使い始めるときに登録が要ります。無料枠の中なら請求はありません）
-- Node.jsとGitが入ったパソコン
+- Node.js 26とGitが入ったパソコン
 
 Axeをまだ置いていないときは、先に[Axeの利用ガイド](https://xelltis.github.io/udonarium_axe/guide/quickstart)で置き場所を決めてください。
 

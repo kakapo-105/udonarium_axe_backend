@@ -1,5 +1,5 @@
 import type { CatalogItem, ObjectContext } from '../../../contracts/protocol.js';
-import { describe } from './visibility.js';
+import { describe, followedBy, outdated } from './visibility.js';
 import type { ViewEntry } from './visibility.js';
 
 /** No more tombstones than this are kept. Past it, the oldest go until PRUNED_TOMBSTONES are left. */
@@ -60,11 +60,28 @@ export abstract class ObjectIndex {
     return this.load();
   }
 
-  /** Reads the index from the store when it is first needed. */
+  /**
+   * Reads the index from the store when it is first needed. A view hint written before protocol 8
+   * is made again from the contents (in memory only: it is written when the object next is).
+   */
   private load(): Map<string, StoredEntry> {
     if (this.entries) return this.entries;
     this.entries = new Map();
-    for (const [identifier, entry] of this.loadEntries()) this.remember(identifier, entry);
+    for (const [identifier, entry] of this.loadEntries()) {
+      const current = outdated(entry.alias, entry.view)
+        ? {
+            ...entry,
+            ...describe({
+              aliasName: entry.alias,
+              identifier,
+              majorVersion: entry.majorVersion,
+              minorVersion: entry.minorVersion,
+              syncData: this.readData(identifier) as Record<string, unknown>,
+            }),
+          }
+        : entry;
+      this.remember(identifier, current);
+    }
     return this.entries;
   }
 
@@ -85,22 +102,28 @@ export abstract class ObjectIndex {
     else this.deleted.delete(identifier);
   }
 
-  /** The links from parent to child, and from message to reaction. */
+  /**
+   * The links from parent to child, and to what follows something (followedBy): from message to
+   * reaction, and from character to the cards in its hand.
+   */
   private readonly children = new Map<string, Set<string>>();
   private readonly followers = new Map<string, Set<string>>();
 
-  /** Puts an entry in the index, and brings the parent and child links and reaction links in line. */
+  /** Puts an entry in the index, and brings the parent and child links and the links of followers in line. */
   private remember(identifier: string, entry: StoredEntry): void {
     this.forgetRelations(identifier);
     (this.entries as Map<string, StoredEntry>).set(identifier, entry);
     if (entry.parent) relate(this.children, entry.parent, identifier);
-    if (entry.view?.kind === 'reaction') relate(this.followers, entry.view.message, identifier);
+    const followed = followedBy(entry.view);
+    if (followed !== null) relate(this.followers, followed, identifier);
   }
 
   private forgetRelations(identifier: string): void {
     const entry = this.entries?.get(identifier);
-    if (entry?.parent) this.children.get(entry.parent)?.delete(identifier);
-    if (entry?.view?.kind === 'reaction') this.followers.get(entry.view.message)?.delete(identifier);
+    if (!entry) return;
+    if (entry.parent) this.children.get(entry.parent)?.delete(identifier);
+    const followed = followedBy(entry.view);
+    if (followed !== null) this.followers.get(followed)?.delete(identifier);
   }
 
   /** Looks up an index row by identifier, to decide the view. */
@@ -108,10 +131,16 @@ export abstract class ObjectIndex {
 
   /**
    * What changes view with the object's view: its descendants (a card's face picture, a tab's
-   * messages and so on) and the reactions to a message.
+   * messages and so on), the reactions to a message and the cards in a character's hand.
    */
   dependentsOf(identifier: string): string[] {
     return this.reach(identifier, true);
+  }
+
+  /** What follows the object: the reactions to a message, or the cards in a character's hand. */
+  followersOf(identifier: string): string[] {
+    this.load();
+    return [...(this.followers.get(identifier) ?? [])];
   }
 
   /** The descendants: what is deleted along with the parent. */

@@ -1,3 +1,20 @@
+## [1.9.1](https://github.com/Xelltis/udonarium_axe_backend/compare/v1.9.0...v1.9.1) (2026-12-08)
+
+### Bug Fixes
+
+* **deps:** bump tar under the Vercel CLI from 7.5.24 to 8.1.5 in /apps/vercel ([9a3cf5f](https://github.com/Xelltis/udonarium_axe_backend/commit/9a3cf5f76f29bd7258966cdf26a7d3db4bb5e982))
+
+# [1.9.0](https://github.com/Xelltis/udonarium_axe_backend/compare/v1.8.0...v1.9.0) (2026-12-08)
+
+### Bug Fixes
+
+* **deps:** bump ws from 8.22.2 to 8.23.1 in /apps/vercel ([ab59651](https://github.com/Xelltis/udonarium_axe_backend/commit/ab5965172fffe6feaef5464c5761f705be273a74))
+
+### Features
+
+* **rooms:** let a reaction stamp run to 256 characters so a picture's stamp fits ([632314a](https://github.com/Xelltis/udonarium_axe_backend/commit/632314ad7688606a94f19c868d151bd46844b636))
+* **rooms:** protocol 8 with characters' hands, concealed pieces and the room's play limits ([7969511](https://github.com/Xelltis/udonarium_axe_backend/commit/7969511ab7d39ff4b99a28a656a67516a7dc3cb4))
+
 # [1.8.0](https://github.com/Xelltis/udonarium_axe_backend/compare/v1.7.0...v1.8.0) (2026-12-01)
 
 

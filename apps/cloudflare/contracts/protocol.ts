@@ -11,8 +11,11 @@
  * A text frame is used only to check that the connection is alive (`ping` is answered with `pong`).
  */
 
-/** Raised when an envelope changes shape. The server refuses a hello of another version with protocol-mismatch. */
-export const PROTOCOL_VERSION = 7;
+/**
+ * Raised when an envelope changes shape, or when what the server shows or lets be written changes.
+ * The server refuses a hello of another version with protocol-mismatch.
+ */
+export const PROTOCOL_VERSION = 8;
 
 /**
  * The room server's own peer id. It has a shape that cannot clash with a client's id.
@@ -847,7 +850,15 @@ export type RoleRejectReason = (typeof ROLE_REJECT_REASONS)[number];
  *
  * - Cards: to those who cannot see the face (when it is face down, they have not peeked at it, and it
  *   is not in their own hand; a GM can see it), image/front, common/name and common/text among the
- *   data elements under the card, and everything under detail, are not sent
+ *   data elements under the card, and everything under detail, are not sent. A card in a character's
+ *   hand (location.name is hand: and CHARACTER_HAND_MARK and the character's identifier) is in the
+ *   hand of the character's owner: nobody's while the character has no owner or has not come
+ * - Concealed things (CONCEALED_PLACE for location.name, or right under a STASH_ALIAS): to anyone but
+ *   GMs and whoever owns it or anything it is under (attributes.owner, whatever the role), only the
+ *   shell is sent (the view shell: syncData keeps parentIdentifier, majorIndex and minorIndex, value
+ *   is empty, and attributes holds only location, with its name and 0 for x and y), and nothing under
+ *   it is sent. A shell written back keeps the stored contents, taking only location.name and
+ *   parentIdentifier from what is sent
  * - Notes (to those who cannot see them, when disclosureMode is gm or selected): common/title and
  *   common/text are sent with their characters turned into █ (spaces stay as they are), and
  *   everything under detail is not sent
@@ -879,6 +890,55 @@ export const MASKED_CHAT_ATTRIBUTES = [
 /** The kinds of a chat line and of the tab that lines go in. Guests can speak only in tabs with guestCanSpeak. */
 export const CHAT_MESSAGE_ALIAS = 'chat';
 export const CHAT_TAB_ALIAS = 'chat-tab';
+
+/**
+ * The kind of one seat's record of the stamps put on one line (messageIdentifier, userId, userName
+ * and stamps, ids with a space between each, right under syncData). Only the GM writes or deletes a
+ * record of another user id. A guest makes or rewrites one of its own only while the room's
+ * _guestReactions is '1', for a line that reaches it, one record for each line, with at most
+ * MAX_REACTION_STAMPS stamps of at most MAX_REACTION_STAMP_LENGTH characters each. At other times
+ * it may only take stamps off its own record or delete it. A stamp of the room's pictures is
+ * 'image:' and the picture's identifier (the SHA-256 in hex of what was uploaded, or the path or the
+ * URL of one added so), so the length leaves room for that.
+ */
+export const CHAT_REACTION_ALIAS = 'chat-reaction';
+export const MAX_REACTION_STAMPS = 32;
+export const MAX_REACTION_STAMP_LENGTH = 256;
+
+/** The kinds of a character (a piece), of a deck, and of a table's stash. */
+export const CHARACTER_ALIAS = 'character';
+export const CARD_STACK_ALIAS = 'card-stack';
+export const STASH_ALIAS = 'board-stash';
+
+/** The name of the place (location.name) of something the GM has concealed. */
+export const CONCEALED_PLACE = 'concealed';
+
+/**
+ * What a character's hand starts with after hand:, before the character's identifier. A user id
+ * starting with it is refused at hello (bad-message), so that nobody can pass for a character's hand.
+ */
+export const CHARACTER_HAND_MARK = '@';
+
+/**
+ * The room's settings (the Config object) only a GM may change. Each is on only as '1', and off as
+ * anything else or when missing. When anyone else writes Config with a value of these other than the
+ * stored one, the stored one is put back and AUTHORITATIVE_OBJECT comes back (in a new Config, they
+ * are taken out). Anyone else's delete of Config while one is on is refused.
+ *
+ * - _plOwnPiecesOnly: a player may change a character's owner only from themselves, or from nobody to
+ *   themselves where isNpc is not true, may not change isNpc, and may delete only a character of
+ *   their own or nobody's without isNpc
+ * - _guestReactions: guests may make their own CHAT_REACTION_ALIAS records
+ * - _boardByMaster and _plMakesNothing: kept for the GM alone, and not checked otherwise
+ */
+export const CONFIG_IDENTIFIER = 'Config';
+export const CONFIG_ALIAS = 'config';
+export const PLAY_LIMIT_ATTRIBUTES = [
+  '_plOwnPiecesOnly',
+  '_boardByMaster',
+  '_plMakesNothing',
+  '_guestReactions',
+] as const;
 
 /**
  * The kind of object kept only while connected. It is held only while the person with its

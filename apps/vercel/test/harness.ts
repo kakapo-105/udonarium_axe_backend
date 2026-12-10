@@ -10,6 +10,7 @@ import { backendProvider, upgrades } from '../src/server/deps.js';
 import { redisModeration } from '../src/server/moderation.js';
 import { createServer } from '../src/server/node.js';
 import { closeWhenDone } from './cleanup.js';
+import { testPrefix } from './server/redis-helpers.js';
 import type { Harness, TestSocket } from './shared/harness-api.js';
 
 // Runs the shared tests on the Node server and Redis. Each test file gets one room server, with its
@@ -26,7 +27,7 @@ const start = async () => {
     SESSION_SECRET: 'test-session-secret-0123456789abcdef',
     ADMIN_DISCORD_IDS: '100000000000000001',
     REDIS_URL: process.env.REDIS_URL ?? 'redis://127.0.0.1:6379',
-    REDIS_KEY_PREFIX: `test:${crypto.randomUUID()}:`,
+    REDIS_KEY_PREFIX: testPrefix(),
     BLOB_STORE_ID: 'memory',
   };
   const config = parseServerConfig(env);

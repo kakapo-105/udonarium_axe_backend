@@ -3,7 +3,7 @@ import { memoryBucket } from '../../src/server/assets/bucket.js';
 import { createServerDeps } from '../../src/server/deps.js';
 import type { DepsOptions } from '../../src/server/deps.js';
 import type { Redis } from '../../src/server/redis.js';
-import { REDIS_URL } from './redis-helpers.js';
+import { REDIS_URL, testPrefix } from './redis-helpers.js';
 
 export const LOGIN = {
   DISCORD_CLIENT_ID: 'id',
@@ -17,7 +17,7 @@ export const configOf = (env: Record<string, string> = {}) =>
     ACCESS_CONTROL_ALLOW_ORIGIN: 'https://app.example',
     ...LOGIN,
     REDIS_URL,
-    REDIS_KEY_PREFIX: `test:${crypto.randomUUID()}:`,
+    REDIS_KEY_PREFIX: testPrefix(),
     BLOB_STORE_ID: 'memory',
     ...env,
   });

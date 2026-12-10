@@ -176,7 +176,7 @@ gh variable set VERCEL_DEPLOY_ENVIRONMENTS --repo $R --body '["vercel-production
 ## 手元からwranglerでデプロイする（Cloudflare版）
 
 Deployボタンも、GitHub Actionsも使わずに、手元からデプロイすることもできます。
-Node.jsとGitが入っていて、ターミナルが使える人向けです。
+Node.js 26とGitが入っていて、ターミナルが使える人向けです。
 
 ```sh
 git clone https://github.com/Xelltis/udonarium_axe_backend.git
