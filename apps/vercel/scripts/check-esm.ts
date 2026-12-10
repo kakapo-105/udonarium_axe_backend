@@ -12,7 +12,11 @@ const load = (path: string) => import(pathToFileURL(join(process.cwd(), out, pat
 
 rmSync(out, { recursive: true, force: true });
 try {
-  execFileSync('npx', ['tsc', '--project', 'tsconfig.esm.json'], { stdio: 'inherit' });
+  // npx is a .cmd on Windows, which execFileSync runs only through a shell.
+  execFileSync('npx', ['tsc', '--project', 'tsconfig.esm.json'], {
+    stdio: 'inherit',
+    shell: process.platform === 'win32',
+  });
   const { default: server } = await load('api/index.js');
   if (typeof server.listen !== 'function') throw new Error('api/index.js exports no server');
   const { rollLine } = await load('src/core/dice/roll.js');
